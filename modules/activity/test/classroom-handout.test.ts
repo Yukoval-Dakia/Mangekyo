@@ -1,18 +1,22 @@
 import { expect, it } from 'vitest';
 import { factId, type Revision } from '@mangekyo/kernel';
 import { transitionClassroom } from '../commands/classroom/transition.ts';
-import { buildHandoutFromDrafts } from '../views/classroom-handout.ts';
-import { seedClassroom } from '../views/classroom.ts';
+import { buildHandoutFromDrafts, projectPublicHandout } from '../views/classroom-handout.ts';
+import { classroomProgress, seedClassroom } from '../views/classroom.ts';
 import { classroomFact } from '../views/classroom-values.ts';
 import { applyHandoutPatch, recordHandoutQuestionAnswer } from '../commands/classroom/handout.ts';
 import { parseHandoutDocument, type HandoutPatchOp } from '../views/classroom-handout.ts';
 
 it('keeps a presented legacy question intact and treats its text key as a reference', () => {
   const expected = '24 m 是制动距离。';
-  const snapshot = { kind: 'short-answer', prompt: '说明结果的含义。' };
+  const masterFirst30s = {
+    problemEye: '24 m', candidateOpenings: ['确认距离单位'], temptingDeadEnd: { trap: '时间', retreatSignal: '米' },
+  };
+  const snapshot = { kind: 'short-answer', prompt: '说明结果的含义。', masterFirst30s };
   const doc = parseHandoutDocument({ version: 2, rev: 1, blocks: [{
     id: 'q', kind: 'question', title: 'Q', status: 'presented', frozenAtRev: 1, snapshot, gradingKey: { expected },
   }] });
+  expect(projectPublicHandout(doc).blocks[0]).not.toHaveProperty('snapshot.masterFirst30s');
   for (const answer of [expected, '24']) {
     const { block } = recordHandoutQuestionAnswer(doc, 'q', {
       answer, submittedAt: new Date().toISOString(),
@@ -45,6 +49,17 @@ it('MAN-672 · 讲义推进、跳过和结束均由块投影，旧课堂保留�
   const skipped = transitionClassroom(classroomFact(next), 'skip', turn);
   expect(skipped.steps.map(s => s.status)).toEqual(['presented', 'skipped', 'active', 'pending']);
   const end = transitionClassroom(skipped, 'finish', turn);
+  const archived = transitionClassroom(start, 'archive', turn);
+  const passive = { op: 'present', targetBlockId: 'b', displayOnly: true } as const;
+  const exposure = applyHandoutPatch(start.handout!, [passive], 'active');
+  const visible = classroomFact({ ...start, handout: exposure.handout });
+  expect(classroomProgress(visible)).toMatchObject({ started: false, completedBlocks: 0 });
+  expect(classroomProgress(transitionClassroom(visible, 'advance', turn)).completedBlocks).toBe(1);
+  expect(classroomProgress(transitionClassroom(end, 'archive', turn)).completedBlocks).toBe(2);
+  expect([start, next, skipped, end, archived].map(s => classroomProgress(classroomFact(s)).completedBlocks))
+    .toEqual([0, 1, 1, 2, 0]);
+  const chat = { ...start, lastTurnId: factId('01KFS4AAA00000000000000011') };
+  expect(classroomProgress(chat)).toMatchObject({ started: true, completedBlocks: 0 });
   expect(end.handout?.blocks.map(b => b.status)).toEqual(['presented', 'skipped', 'presented', 'skipped']);
   expect(classroomFact({ ...next, handout: doc }).steps).toEqual(next.steps);
   expect(classroomFact({ ...next, handout: undefined }).steps).toEqual(next.steps);

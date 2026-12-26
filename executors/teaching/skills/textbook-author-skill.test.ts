@@ -1,16 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { CompletionTransport } from '@mangekyo/executor-llm-transport';
+import type { CompletionTransport, FunctionCall } from '@mangekyo/executor-llm-transport';
+import { toolCall } from '../test/chat.ts';
 import {
   authorTextbookWithModel, buildTextbookEvidenceCatalog, createTextbookEvidenceReader, sanitizeTextbookSections,
   TextbookAuthorSkill, type ConceptAuthoringContext, type TextbookEvidenceAuthority, type TextbookEvidenceSnapshot,
 } from './textbook-author-skill.ts';
 
 const provider = { baseUrl: 'http://127.0.0.1:11434/v1', model: 'test-model' } as const;
-type MockReply =
-  | { readonly content: string }
-  | { readonly toolCall: { readonly id: string; readonly name: string; readonly args: Record<string, unknown> } };
-const readCall = (id: string, args: Record<string, unknown>): MockReply =>
-  ({ toolCall: { id, name: 'read_textbook_evidence', args } });
+type MockReply = { content: string } | FunctionCall;
+const readCall = (id: string, args: Parameters<typeof toolCall>[2]) => toolCall(id, 'read_textbook_evidence', args);
 const draftJson = (
   title: string, summary: string, sections: readonly Record<string, unknown>[],
   sourceIds: readonly string[] = [], tags: readonly string[] = [],
@@ -18,46 +16,61 @@ const draftJson = (
 const okSnap = (id: string, extra: Partial<TextbookEvidenceSnapshot> = {}): TextbookEvidenceSnapshot => ({
   id, rev: 1, accessEpoch: 'e1', purposes: ['teaching'], recipientAllowed: true, deletionWatermark: 'w1', ...extra,
 });
+const cloud: TextbookEvidenceAuthority = {
+  purpose: 'teaching', recipient: 'cloud', expectedDeletionWatermark: 'w1', checkSource: req => okSnap(req.id),
+};
+const denied = (...ids: string[]): TextbookEvidenceAuthority => ({
+  ...cloud, checkSource: req => ids.includes(req.id) ? null : okSnap(req.id),
+});
+async function expectNoDispatch(context: ConceptAuthoringContext, authority: TextbookEvidenceAuthority) {
+  const transport = vi.fn<CompletionTransport>();
+  await expect(authorTextbookWithModel(context, { provider, transport, authority })).rejects.toThrow();
+  expect(transport).not.toHaveBeenCalled();
+}
+const singleSource = (topic: string, id: string, title: string, excerpt: string) => ({
+  topic, sourceSnippets: [{ id, rev: 1, title, excerpt }],
+});
+const sourcedDraft = (id: string, title: string, body: string, summary: string, quote?: string) =>
+  draftJson(title, summary, [
+    {
+      heading: title, kind: 'explanation', body, sourceIds: [id],
+      ...(quote && { learnerQuote: { ref: id + '@1', quote } }),
+    },
+    { heading: '总结', kind: 'summary', body: summary, sourceIds: [id] },
+  ], [id]);
 
 function scriptedTransport(replies: readonly MockReply[]) {
-  const sentBodies: string[] = []; let idx = 0;
+  const sentBodies: string[] = [];
   const transport: CompletionTransport = async (_ep, body) => {
-    sentBodies.push(body); const reply = replies[idx++] ?? replies.at(-1)!;
-    if ('toolCall' in reply) return {
-      model: provider.model, content: '', truncated: false,
-      toolCalls: [{ id: reply.toolCall.id, type: 'function',
-        function: { name: reply.toolCall.name, arguments: JSON.stringify(reply.toolCall.args) } }],
-      usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
-    };
-    return {
-      model: provider.model, content: reply.content, truncated: false,
-      usage: { prompt_tokens: 120, completion_tokens: 80, total_tokens: 200 },
-    };
+    const reply = replies[sentBodies.length] ?? replies.at(-1)!;
+    sentBodies.push(body);
+    const result = 'content' in reply
+      ? { content: reply.content, usage: { prompt_tokens: 120, completion_tokens: 80, total_tokens: 200 } }
+      : { content: '', toolCalls: [reply], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } };
+    return { model: provider.model, truncated: false, ...result };
   };
-  return { transport, sentBodies, calls: () => idx };
+  return { transport, sentBodies };
 }
 
 describe('MAN-572 活教材按章取证与超长表格/列表保真', () => {
   it('按章展开获准目录、过滤无关/重复/跨版/越权来源，验证总输入与末行/跨节注释完整性', async () => {
     const lastRowCond = 'T <= 373 K 且 P = 101.3 kPa', footnoteCond = '仅限理想气体准静态过程，单位 J/(mol·K)';
-    const tableLines = Array.from({ length: 14 }, (_, i) =>
-      `| 状态${i + 1} | ${250 + i * 5} K | ${i === 13 ? lastRowCond : '常规区间'} |`);
+    const rows = Array.from({ length: 14 }, (_, i) => [
+      `状态${i + 1}`, `${250 + i * 5} K`, i === 13 ? lastRowCond : '常规区间',
+    ]);
+    const tableLines = rows.map(row => '| ' + row.join(' | ') + ' |');
     const relevantText = ['# 气体状态方程实验表', '| 状态 | 温度 | 必要条件 |', '| --- | --- | --- |', ...tableLines,
       '填充说明：' + '热力学测量校准记录。'.repeat(28), `[^cond1]: ${footnoteCond}`].join('\n');
     const irrelevantText = '无关化学有机合成实验背景材料。'.repeat(70);
     const secretText = '仅存储私密笔记不得出现在任何输入中', heldText = '暂缓复习材料不得出现在目录或展开中';
     const stages: string[] = [], grant = ['storage', 'teaching'] as const;
     const base = { purposes: grant, recipientAllowed: true, deletionWatermark: 'wm-1', accessEpoch: 'ep1', rev: 1 };
-    const liveStore = new Map<string, TextbookEvidenceSnapshot>([
-      ['src-main', { ...base, id: 'src-main', rev: 2, accessEpoch: 'ep2', text: relevantText }],
-      ['src-dup', { ...base, id: 'src-dup', text: relevantText }],
-      ['src-irrel-1', { ...base, id: 'src-irrel-1', text: irrelevantText }],
-      ['src-irrel-2', { ...base, id: 'src-irrel-2', text: irrelevantText + 'B' }],
-      ['src-storage', { ...base, id: 'src-storage', purposes: ['storage'], text: secretText }],
-      ['src-held', { ...base, id: 'src-held', held: true, text: heldText }],
-      ['src-denied-rec', { ...base, id: 'src-denied-rec', recipientAllowed: false, text: '接收方拒收文本' }],
-      ['c-gas', { ...base, id: 'c-gas', accessEpoch: 'ep0' }],
-    ]);
+    const liveStore = new Map([['c-gas', okSnap('c-gas', { ...base, accessEpoch: 'ep0' })]]);
+    function source(id: string, title: string, excerpt: string, extra: Partial<TextbookEvidenceSnapshot> = {}) {
+      const snapshot = okSnap(id, { ...base, text: excerpt, ...extra });
+      liveStore.set(id, snapshot);
+      return { id, rev: snapshot.rev, title, excerpt };
+    }
     const authority: TextbookEvidenceAuthority = {
       purpose: 'teaching', recipient: 'cloud-model', expectedDeletionWatermark: 'wm-1',
       currentDeletionWatermark: () => 'wm-1', maxOpens: 4, maxTotalChars: 2400, maxCharsPerOpen: 420,
@@ -67,13 +80,13 @@ describe('MAN-572 活教材按章取证与超长表格/列表保真', () => {
       topic: '理想气体状态方程', concept: { id: 'c-gas', rev: 1, title: '理想气体状态方程' },
       sourceSnippets: [
         { id: 'src-main', rev: 1, title: '旧版实验表', excerpt: '已过时版本正文' },
-        { id: 'src-main', rev: 2, title: '新版实验表', excerpt: relevantText },
-        { id: 'src-dup', rev: 1, title: '重复导入表', excerpt: relevantText },
-        { id: 'src-irrel-1', rev: 1, title: '无关材料一', excerpt: irrelevantText },
-        { id: 'src-irrel-2', rev: 1, title: '无关材料二', excerpt: irrelevantText + 'B' },
-        { id: 'src-storage', rev: 1, title: '私密记录', excerpt: secretText },
-        { id: 'src-held', rev: 1, title: '暂缓资料', excerpt: heldText },
-        { id: 'src-denied-rec', rev: 1, title: '禁外发资料', excerpt: '接收方拒收文本' },
+        source('src-main', '新版实验表', relevantText, { rev: 2, accessEpoch: 'ep2' }),
+        source('src-dup', '重复导入表', relevantText),
+        source('src-irrel-1', '无关材料一', irrelevantText),
+        source('src-irrel-2', '无关材料二', irrelevantText + 'B'),
+        source('src-storage', '私密记录', secretText, { purposes: ['storage'] }),
+        source('src-held', '暂缓资料', heldText, { held: true }),
+        source('src-denied-rec', '禁外发资料', '接收方拒收文本', { recipientAllowed: false }),
       ],
       witnessFactIds: ['c-gas', 'src-main', 'src-dup', 'src-irrel-1', 'src-irrel-2'],
       requiredConditions: [{ id: 'last-row', text: lastRowCond, sourceId: 'src-main', location: 'table-last-row' }],
@@ -82,9 +95,7 @@ describe('MAN-572 活教材按章取证与超长表格/列表保真', () => {
       {
         heading: '实验表与适用条件', kind: 'explanation', conditionNote: `${lastRowCond}；${footnoteCond}`,
         body: `核对全部状态区间并明示跨节注释：${footnoteCond}。`, sourceIds: ['src-main'],
-        table: [['状态', '温度', '必要条件'], ...Array.from({ length: 14 }, (_, i) => [
-          `状态${i + 1}`, `${250 + i * 5} K`, i === 13 ? lastRowCond : '常规区间',
-        ])],
+        table: [['状态', '温度', '必要条件'], ...rows],
       },
       { heading: '核验结论', kind: 'summary', body: '核对温度压强上限后再应用方程。', sourceIds: ['src-main'] },
     ], ['src-main'], ['热力学']);
@@ -139,21 +150,19 @@ describe('MAN-572 活教材按章取证与超长表格/列表保真', () => {
       heading: '互动演示', kind: 'interactive', body: '观察倾角变化。',
       mkx: { source: '<Stage viewBox="0 0 24 24"><Line points="bad"/></Stage>', fallback: '倾角增大时下滑分力增大。' },
     };
+    const sectionReply = (section: Record<string, unknown>) => ({
+      content: draftJson('斜面核查', '核查受力边界。', [{ ...section, sourceIds: ['s1'] }, mkxSec], ['s1'], ['力学']),
+    });
     const repairMock = scriptedTransport([
-      { content: draftJson('斜面核查', '核查受力边界。', [
-        { heading: '遗漏末项', kind: 'explanation', body: '只列出前两项，漏掉最后一条。', sourceIds: ['s1'] }, mkxSec,
-      ], ['s1'], ['力学']) },
-      { content: draftJson('斜面核查', '核查受力边界。', [
-        { heading: '完整清单', kind: 'checklist', body: '保留全部 15 条边界条件。', bullets: bullets15, sourceIds: ['s1'] },
-        mkxSec,
-      ], ['s1'], ['力学']) },
+      sectionReply({ heading: '遗漏末项', kind: 'explanation', body: '只列出前两项，漏掉最后一条。' }),
+      sectionReply({ heading: '完整清单', kind: 'checklist', body: '保留全部 15 条边界条件。', bullets: bullets15 }),
     ]);
     const repaired = await authorTextbookWithModel({
-      topic: '斜面受力边界', sourceSnippets: [{ id: 's1', rev: 1, title: '斜面清单', excerpt: bullets15.join('\n') }],
+      ...singleSource('斜面受力边界', 's1', '斜面清单', bullets15.join('\n')),
       witnessFactIds: ['s1'],
       requiredConditions: [{ id: 'last-bullet', text: lastBullet, sourceId: 's1', location: 'list-last-item' }],
     }, { provider, transport: repairMock.transport });
-    expect(repairMock.calls()).toBe(2);
+    expect(repairMock.sentBodies).toHaveLength(2);
     expect(repairMock.sentBodies[1]).toContain('list-last-item');
     expect(repairMock.sentBodies[1]).not.toContain(lastBullet);
     expect(repaired.draft.sections.some(s => s.bullets?.includes(lastBullet))).toBe(true);
@@ -167,7 +176,7 @@ describe('MAN-572 活教材按章取证与超长表格/列表保真', () => {
         bullets: Array.from({ length: 14 }, (_, i) => `项 ${i + 1}`) },
     ], ['s1']) }]);
     await expect(authorTextbookWithModel(
-      { topic: '超限测试', sourceSnippets: [{ id: 's1', rev: 1, title: '源', excerpt: '正文' }] },
+      singleSource('超限测试', 's1', '源', '正文'),
       { provider, transport: overflowMock.transport },
     )).rejects.toThrow();
   });
@@ -179,44 +188,36 @@ describe('MAN-572 活教材按章取证与超长表格/列表保真', () => {
       mistakes: [{ attemptId: 'att-1', itemId: 'q-1', paperTitle: '力学周测', summary: '漏算摩擦力',
         learnerAnswer: learnerRaw }],
     };
-    const quoteDraft = (quote: string) => draftJson('牛顿定律复盘', '依据原答复盘。', [
-      { heading: '原答复盘', kind: 'explanation', body: '回顾当时的受力列式。',
-        learnerQuote: { ref: 'att-1@1', quote }, sourceIds: ['att-1'] },
-      { heading: '核对方法', kind: 'summary', body: '先画隔离体再沿斜面正交分解。', sourceIds: ['att-1'] },
-    ], ['att-1'], ['力学']);
+    const quoteDraft = (quote: string) =>
+      sourcedDraft('att-1', '牛顿定律复盘', '回顾当时的受力列式。', '先画隔离体再沿斜面正交分解。', quote);
     const verbatim = quoteDraft(learnerRaw);
     const quoteMock = scriptedTransport([
       readCall('q1', { ref: 'att-1@1', rev: 1 }), { content: quoteDraft('我觉得这里漏算了摩擦力并写反方向') },
       { content: verbatim },
     ]);
     const quoteRes = await authorTextbookWithModel(ctx, { provider, transport: quoteMock.transport });
-    expect([quoteMock.calls(), quoteRes.draft.sections[0]!.learnerQuote?.quote]).toEqual([3, learnerRaw]);
+    expect(quoteMock.sentBodies).toHaveLength(3);
+    expect(quoteRes.draft.sections[0]!.learnerQuote?.quote).toBe(learnerRaw);
 
-    let heldNow = false, wm = 'wm-10';
+    let wm = 'wm-10';
+    const current = (id: string, extra: Partial<TextbookEvidenceSnapshot>): TextbookEvidenceSnapshot => ({
+      id, rev: 1, accessEpoch: 'e1', deletionWatermark: wm, purposes: ['storage', 'teaching'], ...extra,
+    });
     const liveAuth: TextbookEvidenceAuthority = {
-      purpose: 'teaching', expectedDeletionWatermark: 'wm-10', currentDeletionWatermark: () => wm,
-      checkSource: req => {
-        if (req.stage === 'pre_delivery') heldNow = true;
-        return { id: req.id, rev: 1, accessEpoch: 'e1', purposes: ['storage', 'teaching'],
-          held: heldNow, deletionWatermark: wm };
-      },
+      purpose: 'teaching', expectedDeletionWatermark: wm, currentDeletionWatermark: () => wm,
+      checkSource: req => current(req.id, { held: req.stage === 'pre_delivery' }),
     };
-    await expect(authorTextbookWithModel(ctx, {
-      provider, authority: liveAuth,
-      transport: scriptedTransport([readCall('h1', { ref: 'att-1@1', rev: 1 }), { content: verbatim }]).transport,
-    })).rejects.toThrow();
+    const held = scriptedTransport([readCall('h1', { ref: 'att-1@1', rev: 1 }), { content: verbatim }]);
+    await expect(authorTextbookWithModel(ctx, { provider, authority: liveAuth, transport: held.transport }))
+      .rejects.toThrow();
 
     const reopenAuth: TextbookEvidenceAuthority = {
-      purpose: 'teaching', expectedDeletionWatermark: 'wm-10', currentDeletionWatermark: () => wm,
-      maxOpens: 2, maxTotalChars: 120, maxCharsPerOpen: 80,
-      checkSource: req => req.stage === 'reopen'
-        ? { id: req.id, rev: 1, accessEpoch: 'e1', purposes: ['storage'], deletionWatermark: wm }
-        : { id: req.id, rev: 1, accessEpoch: 'e1', purposes: ['storage', 'teaching'], deletionWatermark: wm,
-          text: '段落甲：' + '详细推导。'.repeat(60) + '段落末：关键边界。' },
+      ...liveAuth, maxOpens: 2, maxTotalChars: 120, maxCharsPerOpen: 80,
+      checkSource: req => current(req.id, req.stage === 'reopen'
+        ? { purposes: ['storage'] }
+        : { text: '段落甲：' + '详细推导。'.repeat(60) + '段落末：关键边界。' }),
     };
-    const reopenCtx: ConceptAuthoringContext = {
-      topic: '重开测试', sourceSnippets: [{ id: 's-reopen', rev: 1, title: '长推导', excerpt: 'a'.repeat(500) }],
-    };
+    const reopenCtx = singleSource('重开测试', 's-reopen', '长推导', 'a'.repeat(500));
     expect(buildTextbookEvidenceCatalog(reopenCtx).entries).toHaveLength(1);
     const reopenMock = scriptedTransport([
       readCall('r1', { ref: 's-reopen@1', rev: 1 }),
@@ -230,24 +231,17 @@ describe('MAN-572 活教材按章取证与超长表格/列表保真', () => {
     await expect(authorTextbookWithModel(reopenCtx, reopenOpts)).rejects.toThrow();
 
     wm = 'wm-11';
-    const zeroCalls = vi.fn(scriptedTransport([{ content: verbatim }]).transport);
-    const liveOpts = { provider, transport: zeroCalls, authority: liveAuth };
-    await expect(authorTextbookWithModel(ctx, liveOpts)).rejects.toThrow();
-    expect(zeroCalls).not.toHaveBeenCalled();
+    await expectNoDispatch(ctx, liveAuth);
 
     const promptMsgs = TextbookAuthorSkill.buildPrompt({
-      context: { topic: '直调检查',
-        sourceSnippets: [{ id: 's-raw', rev: 1, title: '原件标题', excerpt: 'UNIQUE_RAW_EXCERPT_SENTINEL_999' }] },
+      context: singleSource('直调检查', 's-raw', '原件标题', 'UNIQUE_RAW_EXCERPT_SENTINEL_999'),
       mode: 'full',
     });
     expect(promptMsgs.map(m => m.content).join('\n')).not.toContain('UNIQUE_RAW_EXCERPT_SENTINEL_999');
 
     const capMock = scriptedTransport([
       readCall('c1', { ref: 's-cap@1', rev: 1 }), readCall('c2', { ref: 's-cap@1', rev: 1, start: 60 }),
-      { content: draftJson('预算上限', '明示已读与省略范围。', [
-        { heading: '已读部分', kind: 'explanation', body: '仅依据已读区间整理，标明省略区间。', sourceIds: ['s-cap'] },
-        { heading: '总结', kind: 'summary', body: '超出预算后停止展开。', sourceIds: ['s-cap'] },
-      ], ['s-cap']) },
+      { content: sourcedDraft('s-cap', '预算上限', '仅依据已读区间整理，标明省略区间。', '超出预算后停止展开。') },
     ]);
     const capRes = await authorTextbookWithModel({
       topic: '预算上限',
@@ -263,113 +257,79 @@ describe('MAN-572 活教材按章取证与超长表格/列表保真', () => {
   it('回归 S2/S3/S4/S6/S7/C3：未读脚注防泄、缺失元信息拒行、无 ID 拒入、原话防冒充、目录脱敏与原答限幅', async () => {
     const unreadFn = 'UNREAD_MIDDLE_FOOTNOTE_SECRET_9876', tailFn = 'READ_TAIL_CONDITION_OK';
     const docText = `${'甲'.repeat(240)}\n[^mid]: ${unreadFn}\n${'乙'.repeat(240)}\n[^tail]: ${tailFn}`;
-    const s2Draft = (body: string) => draftJson('脚注测试', '验证未读不泄。', [
-      { heading: '正文', kind: 'explanation', body, sourceIds: ['s-fn'] },
-      { heading: '总结', kind: 'summary', body: '核对已读边界条件后再定稿。', sourceIds: ['s-fn'] },
-    ], ['s-fn']);
+    const s2Draft = (body: string) => sourcedDraft('s-fn', '脚注测试', body, '核对已读边界条件后再定稿。');
     const s2Mock = scriptedTransport([
       readCall('f1', { ref: 's-fn@1', rev: 1 }), { content: s2Draft('仅写普通推导，暂未写尾部条件。') },
       { content: s2Draft(`补齐已读尾部条件：${tailFn}。`) },
     ]);
     await authorTextbookWithModel(
-      { topic: '脚注边界', sourceSnippets: [{ id: 's-fn', rev: 1, title: '实验', excerpt: docText }] },
+      singleSource('脚注边界', 's-fn', '实验', docText),
       { provider, transport: s2Mock.transport, maxCharsPerOpen: 160, maxEvidenceChars: 400 },
     );
     expect(s2Mock.sentBodies.join('\n')).not.toContain(unreadFn);
     expect(s2Mock.sentBodies[2]).toContain(tailFn);
 
-    const baseCtx: ConceptAuthoringContext = {
-      topic: '元信息严格校验', sourceSnippets: [{ id: 's-m', rev: 1, title: '源', excerpt: '材料正文内容。' }],
-    };
-    for (const snap of [
-      { id: 's-m', rev: 1, accessEpoch: 'e1', purposes: ['teaching'], deletionWatermark: 'w1' },
-      { id: 's-m', rev: 1, accessEpoch: 'e1', purposes: ['teaching'], recipientAllowed: true },
-    ] as TextbookEvidenceSnapshot[]) {
-      const zero = vi.fn(scriptedTransport([{ content: s2Draft('x') }]).transport);
-      await expect(authorTextbookWithModel(baseCtx, {
-        provider, transport: zero,
-        authority: {
-          purpose: 'teaching', recipient: 'cloud', expectedDeletionWatermark: 'w1', checkSource: () => snap,
-        },
-      })).rejects.toThrow();
-      expect(zero).not.toHaveBeenCalled();
+    const baseCtx = singleSource('元信息严格校验', 's-m', '源', '材料正文内容。');
+    for (const field of ['recipientAllowed', 'deletionWatermark'] as const) {
+      const snap = { ...okSnap('s-m') };
+      delete snap[field];
+      await expectNoDispatch(baseCtx, { ...cloud, checkSource: () => snap });
     }
     const epochMock = scriptedTransport([readCall('e1', { ref: 's-m@1', rev: 1 }), { content: s2Draft('材料正文内容。') }]);
     await expect(authorTextbookWithModel(baseCtx, {
-      provider,
-      transport: epochMock.transport,
+      provider, transport: epochMock.transport,
       authority: {
-        purpose: 'teaching', recipient: 'cloud', expectedDeletionWatermark: 'w1',
-        checkSource: req => ({ id: req.id, rev: 1, purposes: ['teaching'], recipientAllowed: true,
-          deletionWatermark: 'w1', ...(req.stage === 'catalog' ? { accessEpoch: 'e1' } : {}) }),
+        ...cloud, checkSource: req => {
+          const snap = { ...okSnap(req.id) };
+          if (req.stage !== 'catalog') delete snap.accessEpoch;
+          return snap;
+        },
       },
     })).rejects.toThrow();
 
-    const s4Zero = vi.fn(scriptedTransport([{ content: s2Draft('x') }]).transport);
-    await expect(authorTextbookWithModel({
-      topic: '无ID拦截', sourceSnippets: [{ id: 's-denied', rev: 1, title: '被拒源', excerpt: '被拒正文' }],
+    await expectNoDispatch({
+      ...singleSource('无ID拦截', 's-denied', '被拒源', '被拒正文'),
       existingQuestionPrompts: ['LEAK_PROMPT'],
       stickingPoints: ['LEAK_STICKING'],
       mistakes: [{ summary: 'LEAK_MISTAKE' }],
-    }, {
-      provider, transport: s4Zero, authority: { purpose: 'teaching', recipient: 'cloud', checkSource: () => null },
-    }))
-      .rejects.toThrow();
-    expect(s4Zero).not.toHaveBeenCalled();
+    }, { purpose: 'teaching', recipient: 'cloud', checkSource: () => null });
 
     const s6Mock = scriptedTransport([
       readCall('l1', { ref: 's-teacher@1', rev: 1 }),
-      { content: draftJson('冒充拦截', '测试非原答拦截。', [
-        { heading: '讲解', kind: 'explanation', body: '引用非学生原文作为学生原话。',
-          learnerQuote: { ref: 's-teacher@1', quote: '教师讲义标准推导' }, sourceIds: ['s-teacher'] },
-        { heading: '总结', kind: 'summary', body: '核查原答来源并保持逐字引用。', sourceIds: ['s-teacher'] },
-      ], ['s-teacher']) },
+      { content: sourcedDraft(
+        's-teacher', '冒充拦截', '引用非学生原文作为学生原话。', '核查原答来源并保持逐字引用。', '教师讲义标准推导',
+      ) },
       { content: draftJson('失败', '仍无效', []) },
     ]);
     await expect(authorTextbookWithModel(
-      { topic: '原答防冒充', sourceSnippets: [{ id: 's-teacher', rev: 1, title: '讲义', excerpt: '教师讲义标准推导' }] },
+      singleSource('原答防冒充', 's-teacher', '讲义', '教师讲义标准推导'),
       { provider, transport: s6Mock.transport },
     )).rejects.toThrow();
 
-    const s7Zero = vi.fn(scriptedTransport([{ content: s2Draft('x') }]).transport);
-    await expect(authorTextbookWithModel({
-      topic: '私密概念', concept: { id: 'c-priv', rev: 1, title: '私密主概念' },
-      sourceSnippets: [{ id: 's-ok', rev: 1, title: '公开源', excerpt: '公开内容' }],
-    }, {
-      provider, transport: s7Zero,
-      authority: { purpose: 'teaching', recipient: 'cloud', expectedDeletionWatermark: 'w1',
-        checkSource: req => (req.id === 'c-priv' ? null : okSnap(req.id)) },
-    })).rejects.toThrow();
-    expect(s7Zero).not.toHaveBeenCalled();
+    const publicSource = singleSource('公开概念', 's-ok', '公开源', '公开内容');
+    await expectNoDispatch({
+      ...publicSource, topic: '私密概念', concept: { id: 'c-priv', rev: 1, title: '私密主概念' },
+    }, denied('c-priv'));
 
-    const s7Mock = scriptedTransport([{ content: draftJson('公开概念', '脱敏首轮提示。', [
-      { heading: '甲', kind: 'explanation', body: '基于公开材料说明核心边界。', sourceIds: ['s-ok'] },
-      { heading: '乙', kind: 'summary', body: '基于公开材料归纳总结要点。', sourceIds: ['s-ok'] },
-    ], ['s-ok']) }]);
+    const s7Mock = scriptedTransport([{
+      content: sourcedDraft('s-ok', '公开概念', '基于公开材料说明核心边界。', '基于公开材料归纳总结要点。'),
+    }]);
     await authorTextbookWithModel({
-      topic: '公开概念', concept: { id: 'c-ok', rev: 1, title: '公开概念' },
+      ...publicSource, concept: { id: 'c-ok', rev: 1, title: '公开概念' },
       relatedConcepts: [{ id: 'rc-ok', rev: 1, title: '允许关联' }, { id: 'rc-priv', rev: 1, title: '私密关联标题' }],
       candidateQuestions: [
         { questionId: 'q-ok', rev: 1, prompt: '公开题', conceptIds: ['c-ok'] },
         { questionId: 'q-priv', rev: 1, prompt: '私密题', conceptIds: ['c-ok'] },
         { questionId: 'q-dep', rev: 1, prompt: '关联受阻题', conceptIds: ['c-ok', 'rc-priv'] },
       ],
-      sourceSnippets: [{ id: 's-ok', rev: 1, title: '公开源', excerpt: '公开内容' }],
-    }, {
-      provider, transport: s7Mock.transport,
-      authority: { purpose: 'teaching', recipient: 'cloud', expectedDeletionWatermark: 'w1',
-        checkSource: req => (req.id === 'rc-priv' || req.id === 'q-priv' ? null : okSnap(req.id)) },
-    });
+    }, { provider, transport: s7Mock.transport, authority: denied('rc-priv', 'q-priv') });
     expect(s7Mock.sentBodies[0]).toContain('rc-ok');
     expect(s7Mock.sentBodies[0]).toContain('q-ok');
     for (const leaked of ['rc-priv', '私密关联标题', 'q-priv', 'q-dep']) expect(s7Mock.sentBodies[0]).not.toContain(leaked);
 
     const c3Mock = scriptedTransport([
       readCall('c3', { ref: 'att-big@1', rev: 1 }),
-      { content: draftJson('超长原答', '限幅不抛 RangeError。', [
-        { heading: '复盘', kind: 'explanation', body: '已按限幅读取学生超长原答。', sourceIds: ['att-big'] },
-        { heading: '总结', kind: 'summary', body: '已完成超长原答的限幅核对。', sourceIds: ['att-big'] },
-      ], ['att-big']) },
+      { content: sourcedDraft('att-big', '超长原答', '已按限幅读取学生超长原答。', '已完成超长原答的限幅核对。') },
     ]);
     const c3Res = await authorTextbookWithModel({
       topic: '超长原答', mistakes: [{ attemptId: 'att-big', summary: '简短摘要', learnerAnswer: '答'.repeat(13_000) }],

@@ -38,6 +38,7 @@ export type SessionCard = {
   readonly opportunity?: string;
   readonly cardVersion?: string;
   readonly latestEncounter?: SessionCardEncounter;
+  readonly compressionTargets?: readonly { key: string; conceptId: string; dripId: string }[];
 };
 
 export type CompressionReceiptView = {
@@ -225,7 +226,7 @@ export const postVocabEncounter = (
     readonly rLong?: number;
     readonly rMrr?: number;
     readonly stabilityDays?: number;
-    readonly compressionReceipt?: CompressionReceiptView;
+    readonly compressionCandidates?: CompressionReceiptView['points'];
     readonly compressionFallback?: {
       readonly fallbackPrereqId: string;
       readonly fallbackReason: string;

@@ -81,7 +81,8 @@ export const proposeTakeawayDefinition = toolDef(
 export const manageActivityDefinition = toolDef(
   'manage_activity',
   '管理学习活动与校园共驾安排。L1 绿灯仅在 learnerAuthorized=true 且可撤回时直落（reconcile_schoolwork、' +
-    'report_overload、create_todo、create_note）；未授权或修改已有待办走拒绝/黄灯 L2 提议；' +
+    'report_overload、reschedule、create_todo、create_note）。本人临时停学用 reschedule 的 date，跳章用 previousTopic、topic，' +
+    '同一句的两项变动合成一次，appliesToLearner=true。碰到锁定安排只提议。未授权或修改已有待办走拒绝/黄灯 L2 提议；' +
     '考期（draft_exam）、学习目标（draft_goal）与锁定任务（draft_lock）一律只起草并等待红灯 L3 显式确认。',
   {
     action: {
@@ -89,6 +90,7 @@ export const manageActivityDefinition = toolDef(
       enum: [
         'reconcile_schoolwork',
         'report_overload',
+        'reschedule',
         'create_todo',
         'complete_todo',
         'create_note',
@@ -100,6 +102,7 @@ export const manageActivityDefinition = toolDef(
     learnerAuthorized: { type: 'boolean' },
     requestQuote: quoteRefSchema,
     topic: { ...textSchema, maxLength: 160 },
+    previousTopic: { ...textSchema, maxLength: 160 },
     minutes: { type: 'integer', minimum: 5, maximum: 240 },
     stuckPrompt: { ...textSchema, maxLength: 240 },
     appliesToLearner: { type: 'boolean', const: true },

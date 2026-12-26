@@ -5,7 +5,7 @@ import { stateClaimTtlMs } from '../facts/memory/claim.ts';
 import { activityEvidence } from './activity-evidence.ts';
 import {
   claimExpiry, claimId, ClaimConfirmationRequired, ClaimInputError, claimText, claimType,
-  claimValue, requirePreservedObjectScope, structuredClaim, type ClaimRef,
+  claimValue, requirePreservedObjectScope, structuredClaim, type ClaimRef, type SteerLocation,
 } from './claim.ts';
 import { memoryAssertionType, type memoryAssertion } from './memory-assertion.ts';
 import {
@@ -16,6 +16,19 @@ import {
 
 export const saveBeliefCommand = 'companion.saveBelief';
 export const undoHypothesisCommand = 'companion.undoHypothesis';
+export const archiveHypothesisCommand = 'companion.archiveStaleHypothesis';
+
+export async function inactiveHypothesis(read: Pick<ReadContext, 'fact'>, fact: FactSnapshot, now: number) {
+  if (fact.type !== memoryAssertionType || fact.ref.rev !== 1) return;
+  const data = extractedUnderstanding(fact.value);
+  if (!data.belief || data.sticky || data.belief.forgotten || data.conclusion_tier === 'explicit') return;
+  // 最新证据的加入会产生新的假设头。只按这一版的对话时间核定静默期。
+  const turn = await read.fact(data.belief.turn, { mode: 'following' });
+  if (turn.type !== turnFact.type) return;
+  const { submittedAtMs, turnOnly } = turnFact.schema.parse(turn.value);
+  if (turnOnly || !submittedAtMs || now - submittedAtMs <= 21 * 86_400_000) return;
+  return { ...data, belief: data.belief };
+}
 
 export const objectiveBeliefEvidence = (fact: FactSnapshot) =>
   fact.type === 'activity.workbookAttempt' || fact.type === 'activity.retentionPosttestSubmission' ? activityEvidence(fact) : undefined;
@@ -50,11 +63,17 @@ export function hypothesisRequest(args: Record<string, unknown>, currentObject: 
 export const hypothesisStatus = (data: ExtractedUnderstanding) =>
   data.evidence_refs.some(ref => ref.direction === 'contradict') ? ('disputed' as const) : ('tentative' as const);
 
-export function quoteFromTurn(answer: string, excerptValue: unknown) {
+export function quoteFromTurn(
+  answer: string, excerptValue: unknown, steers: readonly { text: string; steer: SteerLocation }[] = [],
+) {
   const excerpt = claimText(excerptValue, 600);
   const start = answer.indexOf(excerpt);
-  if (start < 0) throw new ClaimInputError('请逐字引用本轮学习者的实际消息。');
-  return { excerpt, start };
+  if (start >= 0) return { excerpt, start };
+  for (const { text, steer } of steers) {
+    const offset = text.indexOf(excerpt);
+    if (offset >= 0) return { excerpt, start: offset, steer };
+  }
+  throw new ClaimInputError('请逐字引用本轮学习者的实际消息。');
 }
 
 export function openedAnswerCitations(
@@ -95,7 +114,7 @@ function linkedSourceIds(sources: readonly string[], guard?: TurnLinkGuardOutcom
 
 export function turnClaimData(args: Record<string, unknown>, input: {
   explicit: boolean; now: string; object?: TurnObject;
-  quote: { id: string; rev: number; accessEpoch: string; excerpt: string; start: number };
+  quote: { id: string; rev: number; accessEpoch: string; excerpt: string; start: number; steer?: SteerLocation };
   previous?: TurnClaim; supersedes: ClaimRef | null; linkGuard?: TurnLinkGuardOutcome;
 }) {
   const { object, now, quote, previous, supersedes, linkGuard } = input;

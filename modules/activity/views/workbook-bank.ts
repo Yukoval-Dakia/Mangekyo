@@ -1,5 +1,6 @@
 import {
-  factId, revisionsOnlyChangeGrants, type FactId, type FactSnapshot, type Json, type ReadContext, type ReadTransaction, type Revision,
+  factId, isFactUnavailable, revisionsOnlyChangeGrants,
+  type FactId, type FactSnapshot, type Json, type ReadContext, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
 import { readIntakeWorkbookDiagram } from '@mangekyo/module-capture/views/intake-question-cards';
 import {
@@ -9,6 +10,7 @@ import {
 import { openQuestionForRelease, projectQuestionPrompt, readQuestionPartMaterial } from '@mangekyo/module-content/views/question-release';
 import { assessmentRelease, type AssessmentRelease } from './assessment-values.ts';
 import { inspectBankQuestion } from './iqdb-selection.ts';
+import { matchesSourceQuestion } from './workbook-source-question.ts';
 import { validateBankItem } from './question-assessment.ts';
 import { allowsPurpose, memoAsync, openFactOrNull } from './validation.ts';
 import { isWorkbookTextCriterion, workbookGradingConstraints } from './workbook-grading-rules.ts';
@@ -139,6 +141,10 @@ export async function readFrozenWorkbookBank(
   };
   for (const question of paper.questions) {
     if (question.kind !== 'bank') {
+      const ref = question.sourceQuestionRef;
+      if (ref && !matchesSourceQuestion(await tracked.fact(factId(ref.id), { mode: 'pinned', rev: ref.rev }), question)) {
+        throw new WorkbookSourceMismatch('原题或判分依据当前无法核对。');
+      }
       for (const w of question.intakeBasis ?? []) {
         const source = await tracked.fact(w.id, { mode: 'pinned', rev: w.rev });
         if (source.type !== w.type) throw new WorkbookSourceMismatch('拍卷题项的依据不可用。');
@@ -158,6 +164,27 @@ export async function readFrozenWorkbookBank(
     for (const witness of basis) await open(witness);
     await checkQuestionTeachingSources(tracked, questionAsset(source.value)).catch(mapSourceError('题目或来源当前不可读取。'));
   }
+}
+
+// 仅供历史展示。正式发放合同仍须整卷有效，普通卷中失效的独立原题不能连带遮住其余题。
+export async function readableWorkbookHistory(read: FrozenBankRead, paper: WorkbookPaper, tx: ReadTransaction) {
+  if (paper.assessmentRelease || !paper.questions.some(q => q.kind !== 'bank' && q.sourceQuestionRef)) {
+    await readFrozenWorkbookBank(read, paper, undefined, tx);
+    return paper;
+  }
+  const questions = [];
+  for (const q of paper.questions) {
+    try {
+      await readFrozenWorkbookBank(read, { ...paper, questions: [q] }, undefined, tx);
+      questions.push(q);
+    } catch (error) {
+      if (q.kind === 'bank' || !q.sourceQuestionRef || !(isFactUnavailable(error) || error instanceof WorkbookSourceMismatch)) {
+        throw error;
+      }
+    }
+  }
+  if (!questions.length) throw new WorkbookSourceMismatch('原题当前不可读取。');
+  return questions.length === paper.questions.length ? paper : { ...paper, questions };
 }
 
 export async function readFrozenWorkbookRecord(

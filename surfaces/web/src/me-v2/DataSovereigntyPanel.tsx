@@ -130,7 +130,7 @@ function DataExportCard() {
         <div>
           <h2 id="me-v2-export">导出我的全部学习数据</h2>
           <p className="me-v2-card-sub">
-            归档保留记录、修改历史与分析结论。手账只收录批注、有效做法、学习转折和长期嘱托。
+            归档保留记录、修改历史与分析结论。手账收录批注、有效做法、学习转折、本人确认的通用学习偏好和有效教研嘱托。
           </p>
         </div>
         <div className="me-v2-export-actions">

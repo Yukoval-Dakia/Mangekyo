@@ -1,4 +1,5 @@
 import { CARE_PAUSE_CHANGED_EVENT } from '../shell/care-pause';
+import { schoolPlanChanged } from '../shared/school-relief';
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, remember, remembered } from '../api';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark';
@@ -10,7 +11,7 @@ import {
 } from '../offline/client-store';
 import { isRecord, isUlid, readNumber } from '../shared/safe-values';
 import {
-  todayParams, type ActiveRoom, type Duration, type ExamOriginal, type PlanRulePayload, type ScheduledEntry,
+  examReturnSaved, todayParams, type ActiveRoom, type Duration, type ExamOriginal, type PlanRulePayload, type ScheduledEntry,
   type TodayMode, type TodayPlanV2,
 } from './today-types';
 
@@ -191,6 +192,8 @@ export function useTodayPlan(mode: TodayMode, duration: Duration | undefined, ti
     };
     const timer = window.setInterval(refreshClock, 60_000);
     window.addEventListener(CARE_PAUSE_CHANGED_EVENT, reload);
+    window.addEventListener(examReturnSaved.name, reload);
+    window.addEventListener(schoolPlanChanged.name, reload);
     window.addEventListener('online', refreshOnResume);
     document.addEventListener('visibilitychange', refreshOnResume);
     const unsub = subscribeDeletionWatermark(() => {
@@ -207,6 +210,8 @@ export function useTodayPlan(mode: TodayMode, duration: Duration | undefined, ti
     return () => {
       window.clearInterval(timer);
       window.removeEventListener(CARE_PAUSE_CHANGED_EVENT, reload);
+      window.removeEventListener(examReturnSaved.name, reload);
+      window.removeEventListener(schoolPlanChanged.name, reload);
       window.removeEventListener('online', refreshOnResume);
       document.removeEventListener('visibilitychange', refreshOnResume);
       unsub();
@@ -273,6 +278,7 @@ export function useTodayPlan(mode: TodayMode, duration: Duration | undefined, ti
         setPlan(normalized);
         const watermark = observedDeletionWatermark();
         const { firstLessonReview: _liveOnly, recoveryRhythm: _recoveryRhythm, ...cachedPlan } = normalized;
+        if (cachedPlan.examTaper) cachedPlan.examTaper = { ...cachedPlan.examTaper, pocketNotes: [] };
         void writeGuardedValue<CachedTodayPlan>(TODAY_PLAN_CACHE_KEY, {
           plan: cachedPlan, savedAt: new Date().toISOString(), deletionWatermark: watermark,
         }, watermark).catch(() => {});

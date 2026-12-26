@@ -171,11 +171,18 @@ it('旧式 rubric 耐久批改排队时展示刷新按钮并自动轮询拉回�
     vi.spyOn(deletion, 'synchronizeDeletion').mockResolvedValue('0');
     mockGrantedReview();
     const questions = [{ id: 'q1', kind: 'rubric' as const, prompt: '简述动量守恒', selfCheck: false, rubricVersion: 'v1' }];
+    questions.push({ ...questions[0]!, id: 'q2' });
+    const pacing = vi.spyOn(api, 'loadExamPacingMirror').mockResolvedValue({
+      status: 'unknown', positiveStrategyExamples: [], bottleneckItems: [], crossAttemptTradeoffs: [],
+    });
     const initial: WorkbookV2Detail = {
       id: 'legacy-paper', revision: 1, title: '旧式主观卷', questions,
       attempts: [{
         id: 'att-1', rev: 1, paperRev: 1, questions, requestId: 'req-1', submittedAt: '2026-12-13T04:00:00Z',
-        feedback: [{ questionId: 'q1', result: 'pending', answer: '合外力为零' }],
+        feedback: [
+          { questionId: 'q1', result: 'pending', answer: '合外力为零' },
+          { questionId: 'q2', result: 'unanswered', answer: null },
+        ],
         assessments: [], legacyAssessmentQueued: true,
       }],
     };
@@ -191,7 +198,10 @@ it('旧式 rubric 耐久批改排队时展示刷新按钮并自动轮询拉回�
     await using view = scoped(await mountComponent(<WorkbookSurface paperId={initial.id} initialPaper={initial} />));
     const button = (label: string) => [...view.container.querySelectorAll('button')].find(b => b.textContent === label);
     expect(button('刷新批改进度')).toBeDefined();
+    expect(pacing).not.toHaveBeenCalled();
     await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    expect(pacing).toHaveBeenCalledWith(initial.id, expect.any(AbortSignal));
+    expect(view.container.querySelector('.wbv2-pacing-mirror')).toBeNull();
     expect(load).toHaveBeenCalledWith('legacy-paper', expect.any(AbortSignal));
     expect(view.container.textContent).toContain('合外力为零，理由完整。');
     expect(button('刷新批改进度')).toBeUndefined();
@@ -202,21 +212,27 @@ it('旧式 rubric 耐久批改排队时展示刷新按钮并自动轮询拉回�
 
 it('MAN-403 原题回看按作答与题位展开收起订正反思，空白无空框且不串位不代填口诀', async () => {
   vi.spyOn(deletion, 'synchronizeDeletion').mockResolvedValue('0');
-  mockReviewActions();
-  vi.spyOn(transport, 'api').mockImplementation((async path => {
-    if (path.endsWith('/presentation')) return { permit: 'granted', recorded: true };
-    if (path.includes('exam-pacing')) {
-      return { status: 'unknown', positiveStrategyExamples: [], bottleneckItems: [], crossAttemptTradeoffs: [] };
-    }
-    return {};
-  }) as typeof transport.api);
+  mockGrantedReview();
+  vi.spyOn(api, 'loadExamPacingMirror').mockResolvedValue({
+    status: 'ready', positiveStrategyExamples: [], bottleneckItems: [],
+    crossAttemptTradeoffs: [{
+      attemptId: 'att-new', attemptRev: 2, previousAttemptId: 'earlier',
+      previousSubmittedAt: '2026-12-10T10:00:00Z', slowerAttemptId: 'earlier', fasterAttemptId: 'att-new',
+      summaryLabel: 'Δ60',
+    }],
+  });
   const markSpy = vi.spyOn(api, 'markCorrected');
   const saveTakeawaySpy = vi.spyOn(api, 'saveTakeaway');
+  const diagramOverlay: WorkbookV2Detail['questions'][number]['diagramOverlay'] = {
+    slotId: 'answer', lines: [[0, 0, 1, 0], [1, 0, 1, 1]],
+    labels: [{ x: 0.5, y: 0, text: '3' }, { x: 1, y: 0.5, text: '5' }],
+  };
+  const drawn = { id: 'third+&', kind: 'numeric' as const, prompt: '求两段之和', unit: null, diagramOverlay };
   const qsV2 = [
     { id: 'q1', kind: 'exact' as const, prompt: '刹车距离题', selfCheck: false },
     { id: 'q2', kind: 'exact' as const, prompt: '空白反思题', selfCheck: false },
   ];
-  const qsV1 = [{ id: 'q1', kind: 'exact' as const, prompt: '旧版刹车题', selfCheck: false }];
+  const qsV1 = [{ id: 'q1', kind: 'exact' as const, prompt: '旧版刹车题', selfCheck: false }, qsV2[1]!, drawn];
   const paper: WorkbookV2Detail = {
     id: 'paper-403', revision: 2, title: '刹车原卷', questions: qsV2,
     attempts: [
@@ -264,11 +280,24 @@ it('MAN-403 原题回看按作答与题位展开收起订正反思，空白无�
   expect(toggle()).toBeNull();
   expect(view.container.querySelector('.wbv2-correction-reflection')).toBeNull();
   const oldAttemptBtn = [...view.container.querySelectorAll('.wbv2-history button')][1]!;
+  expect(view.container.querySelector('.wbv2-pacing-mirror')?.textContent).toContain('Δ60');
   await clickElement(oldAttemptBtn);
+  expect(view.container.querySelector('.wbv2-pacing-mirror')).toBeNull();
   expect(toggle()?.getAttribute('aria-expanded')).toBe('false');
   await clickElement(toggle()!);
   expect(body()).toBe('旧卷 q1 反思：单位未换算');
   expect(body()).not.toContain('漏看初速度方向');
+  const navigate = async (attempt: string) => {
+    history.replaceState(null, '', '/papers/p?' + new URLSearchParams({ attempt, item: drawn.id }));
+    await view.rerender(<WorkbookSurface key={attempt} paperId={paper.id} initialPaper={paper} />);
+    return view.container.querySelector('figure[data-slot-id=answer]');
+  };
+  const figure = await navigate('att-old');
+  expect(figure?.querySelectorAll('line')).toHaveLength(2);
+  expect(figure?.querySelector('figcaption')?.textContent).toContain('3、5');
+  expect(await navigate('gone')).toBeNull();
+  expect(view.container.textContent).not.toContain(qsV2[0]!.prompt);
+  history.replaceState(null, '', '/');
   const heldPaper: WorkbookV2Detail = {
     ...paper, attempts: paper.attempts!.map(({ corrections: _c, correctedItemIds: _ids, ...rest }) => rest),
   };

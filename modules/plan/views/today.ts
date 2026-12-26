@@ -9,9 +9,10 @@ import type { PlanGoal } from './goal-values.ts';
 import type { PendingCorrectionSummary } from './pending-corrections.ts';
 import type { PracticeEvidence } from './practice-value.ts';
 import type { RollingLoadProjection } from './rolling-load.ts';
-import type { PlanRule } from './rules.ts';
+import { isProtectedToday, type PlanRule } from './rules.ts';
 import { applyRoamMode, isRoamModeActive } from './school-copilot.ts';
 import { applySchoolPulseRelief } from './school-pulse.ts';
+import { dayDistance } from './validation.ts';
 import type { StrategicAlignmentSnapshot } from './strategic-alignment.ts';
 import { filterCandidatesByC5Refusals, type TodayC5Signals } from './today-c5-signals.ts';
 import { applyMicroFilter, type TodayHostView } from './today-extras.ts';
@@ -87,12 +88,21 @@ export function projectTodayCandidates(
   const micro = applyMicroFilter(source, view, rules);
   const allowed = filterCandidatesByC5Refusals(micro, signals);
   const candidates = roamMode ? applyRoamMode(allowed, true, new Set(view.lockedActivityIds)).candidates : allowed;
-  if (!alignment) return { candidates, roamMode };
+  const locked = new Set(view.lockedActivityIds);
+  const move = rules.findLast(r => r.kind === 'progress' && r.change);
+  const moved = move?.kind === 'progress' && move.change;
+  const pause = moved && dayDistance(moved.day, day) >= 0 && dayDistance(moved.day, day) < 10 ? moved.from : null;
+  const oldChapter = alignment?.schoolPulse.jump?.from;
   const mapped = candidates.map(candidate => ({
-    candidate, id: candidate.id, scopeId: candidate.open?.id ?? candidate.topic, chapterId: candidate.topic, kind: candidate.kind,
+    candidate, id: candidate.id, scopeId: candidate.open?.id ?? candidate.topic, kind: candidate.kind,
+    chapterId: oldChapter && candidate.conceptIds?.includes(oldChapter) ? oldChapter : candidate.topic,
+    locked: isProtectedToday(candidate, locked, day),
+    isExtraDrill: !candidate.pendingCorrection && !candidate.examPrep &&
+      (candidate.kind === 'probe' || candidate.kind === 'counterexample' || candidate.kind === 'review'),
     isNewBlindSpot: candidate.kind === 'probe' && candidate.uncertainty?.kind === 'unknown',
     ...(candidate.uncertainty?.kind === 'unknown' ? { masteryState: 'unknown' as const } : {}),
-  }));
+  })).filter(item => !pause || item.chapterId !== pause || item.locked || !item.isExtraDrill);
+  if (!alignment) return { candidates: mapped.map(row => row.candidate), roamMode };
   const campaign = applyCampaignPhaseGate(mapped, alignment.campaignArc);
   const triage = applyTriageToCandidates(campaign.admitted, alignment.triagePolicy);
   const { kept } = applySchoolPulseRelief(triage.admitted, alignment.schoolPulse);

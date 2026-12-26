@@ -1,5 +1,5 @@
 import {
-  enqueueWork, listEffectRows, listFactsStatus, patchEffectResult, recordCompletedEffect,
+  enqueueWork, listEffectRows, listFactsStatus, patchEffectResult, readDurableJobRequest, recordCompletedEffect,
   type Db, type DurableJobHandler, type DurableJobManager, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { facultyModelBudget } from '../core/faculty-model-budget.ts';
@@ -25,6 +25,7 @@ export async function checkAgentSources(tx: ReadTransaction, sources: readonly A
 const quiet = new Set([
   'faculty_budget_exhausted', 'care_paused', 'exam_taper', 'yielded_to_foreground', 'research_disabled',
   'basis_stale', 'circuit_breaker_open', 'provider_not_authorized',
+  'cloud_price_unavailable', 'source_unconfirmed', 'source_withdrawn',
 ]);
 export const isQuietCode = (code: string) => quiet.has(code);
 export function quietReason(error: unknown): string | undefined {
@@ -144,8 +145,8 @@ export const schedule_agent_job = {
     return facultyModelBudget(usd, reserve);
   },
   wake: enqueueWork,
-  async enqueueOnce(jobs: DurableJobManager, kind: JobKind, input: Record<string, unknown>) {
-    if ((await jobs.list({ kind })).some(j => j.requestId === input.requestId)) return 0;
+  async enqueueOnce(db: Db, jobs: DurableJobManager, kind: JobKind, input: Record<string, unknown> & { requestId: string }) {
+    if (await studioHost(db).snapshot(tx => readDurableJobRequest(tx, kind, input.requestId))) return 0;
     await schedule_agent_job.enqueue(jobs, kind, input);
     return 1;
   },

@@ -1,3 +1,7 @@
+import { defineWindowEvent } from '../ui/event-bus';
+
+export const schoolPlanChanged = defineWindowEvent('mangekyo:school-plan-changed');
+
 export function schoolReliefNote(chapters: readonly { readonly label: string }[]): string {
   if (!chapters.length) return '';
   const topics = chapters.map(chapter => `「${chapter.label}」`).join('、');

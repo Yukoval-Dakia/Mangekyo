@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from 'react';
-import { api, formatLearnerError, requestId, runResearchMaintenance, submissionId } from '../api';
+import { api, ApiError, formatLearnerError, requestId, runResearchMaintenance, submissionId } from '../api';
 import { Banner, Button, Chip, SurfaceCard, showUndoToast, useLiveResource, type ChipTone } from '../ui';
 import { changeStandingDirective, directivePath, subscribeDirectives } from '../standing-directives';
+import { maintenanceError, maintenanceResult } from '../maintenance-result';
 import { useResource } from '../workspace';
 
 type ResearchState = { enabled: boolean; pace: string; jitPrep: boolean };
@@ -109,7 +110,7 @@ export function FacultyDeskCard() {
     try {
       showUndoToast({ phase: 'success', message: await task(), durationMs: 3500 });
     } catch (failure) {
-      const msg = formatLearnerError(failure);
+      const msg = key === 'cruise' ? maintenanceError(failure) : formatLearnerError(failure);
       setError(msg);
       showUndoToast({ phase: 'error', message: msg, durationMs: 4500 });
     } finally {
@@ -129,8 +130,8 @@ export function FacultyDeskCard() {
     directives.reload();
     playbooks.reload();
     drafts.reload();
-    if (res.ran === false && res.reason === 'care_paused') return '安心暂停期间，教研团会暂停整理。';
-    return res.ran === false ? '先安心学习，教研团稍后会继续整理。' : '教研团已完成这次整理。';
+    if (!res.ran && res.reason !== 'no_maintenance_needed') throw new ApiError(409, undefined, res.reason);
+    return maintenanceResult(res);
   });
 
   const busy = Boolean(busyKey);

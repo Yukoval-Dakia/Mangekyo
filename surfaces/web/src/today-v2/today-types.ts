@@ -1,4 +1,7 @@
 import type { CommuteBookmarkRequest, CommuteSegment } from '../shared/commute-audio';
+import { defineWindowEvent } from '../ui/event-bus';
+
+export const examReturnSaved = defineWindowEvent('mangekyo:exam-return-saved');
 
 export type ActivityRef = { kind: 'activity' | 'pack' | 'material' | 'vocab'; id: string; rev: number };
 export type Duration = '3min' | '5min' | '15min' | '30min+' | '45min+';
@@ -41,7 +44,8 @@ export type ResumeBreadcrumbSnapshot = {
 
 type WarmStartAnchor = { readonly minutes: 2 } & (
   | { readonly kind: 'shelf' }
-  | { readonly kind: 'thoughtPin' | 'core'; readonly conceptId: string; readonly pageId: string; readonly blockId: string }
+  | { readonly kind: 'thoughtPin' | 'core'; readonly conceptId: string; readonly pageId: string; readonly blockId: string;
+      readonly pageRev?: number }
 );
 export type TodayReentryPlan = {
   readonly inactiveDays?: number;
@@ -194,7 +198,7 @@ export type TodayFirstWeekArc = {
   } | null;
 };
 
-export type ExamOriginal = { originalHref: string; exposure: 'none' | 'consented' };
+export type ExamOriginal = { originalHref: string; exposure: 'none' | 'consented'; paper?: number; page?: number };
 export type TodayPlanV2 = {
   day: string;
   recoveryRhythm?: Readonly<Record<string, string>>;
@@ -237,6 +241,7 @@ export type TodayPlanV2 = {
 
 export type CompanionCitation = { title: string; text: string; topic?: string };
 export type TodaySurfaceProps = {
+  posttests?: import('react').ReactNode;
   mode?: TodayMode;
   duration?: Duration;
   reentry?: ResumeBreadcrumbSnapshot | null;

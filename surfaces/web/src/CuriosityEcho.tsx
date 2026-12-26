@@ -128,14 +128,17 @@ function reviewDraft(content: string): Draft {
 const fits = ({ question, notes }: Draft) => question.length > 0 && question.length <= questionLimit &&
   notes.length <= notesLimit && question.isWellFormed() && notes.isWellFormed();
 
-type SaveProps = { text: string; subject?: '选段' | '我的提问'; onReviewChange?: (open: boolean) => void };
+type SaveProps = {
+  text: string; subject?: '选段' | '我的提问'; onReviewChange?: (open: boolean) => void;
+  candidate?: string | undefined;
+};
 
 export function SaveCuriosity({ text, ...options }: SaveProps) {
   const content = text.trim().replace(/\r\n?/g, '\n');
   return content ? <SaveQuestion key={content} text={content} {...options} /> : null;
 }
 
-function SaveQuestion({ text: content, subject = '选段', onReviewChange }: SaveProps) {
+function SaveQuestion({ text: content, subject = '选段', onReviewChange, candidate }: SaveProps) {
   const slotKey = curiositySlotKey(`${subject}\0${content}`);
   const [state, setState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [errorInfo, setErrorInfo] = useState<{ kind: CuriositySaveErrorKind; message: string } | null>(null);
@@ -144,8 +147,8 @@ function SaveQuestion({ text: content, subject = '选段', onReviewChange }: Sav
   const pendingRef = useRef<PendingCuriositySave | null>(readPendingCuriosity(slotKey));
   const savingRef = useRef(false);
   const attemptRef = useRef(0);
-  const parts = splitQuestion(content);
-  const needsReview = content.length > questionLimit + notesLimit || !fits(parts);
+  const parts = splitQuestion(candidate ?? content);
+  const needsReview = candidate !== undefined || content.length > questionLimit + notesLimit || !fits(parts);
   const saving = state === 'saving';
   const success = needsReview ? '已收藏核对后的内容' : `${subject}已放进好奇心抽屉`;
   const ready = draft && { question: draft.question.trim(), notes: draft.notes.trim() };
@@ -229,7 +232,7 @@ function SaveQuestion({ text: content, subject = '选段', onReviewChange }: Sav
 
   function start() {
     if (!needsReview) return void save(parts);
-    const initial = reviewDraft(content);
+    const initial = candidate !== undefined ? parts : reviewDraft(content);
     onReviewChange?.(true);
     setErrorInfo(null);
     setState('idle');
@@ -264,7 +267,9 @@ function SaveQuestion({ text: content, subject = '选段', onReviewChange }: Sav
             </Button>
           </div>
         </>}>
-        <p>请精炼成一句想记住的问题，超出部分可按需留作补充。原文不变。</p>
+        {candidate !== undefined
+          ? <p>请核对自己的提问。若开头的引用也是你写的，可选「重置为原文」后编辑。保存的内容会独立保留。</p>
+          : <p>请精炼成一句想记住的问题，超出部分可按需留作补充。原文不变。</p>}
         <label className="field">问题 · {ready.question.length} / {questionLimit}
           <textarea
             rows={1}
@@ -326,7 +331,7 @@ function SaveQuestion({ text: content, subject = '选段', onReviewChange }: Sav
             variant="text"
             disabled={saving}
             onClick={() => {
-              const reset = reviewDraft(content);
+              const reset = candidate !== undefined ? splitQuestion(content) : reviewDraft(content);
               setNotesOpen(Boolean(reset.notes.trim()));
               updateDraft(reset);
             }}

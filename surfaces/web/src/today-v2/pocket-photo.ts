@@ -1,10 +1,23 @@
 import type { QRCode } from 'jsqr';
 import { scanPaperPhoto } from '../issued-paper-marker';
-import { captureFileLimit } from '../ui/CaptureInputs';
 import type { PocketCheatSheetData } from './today-types';
 
 type Reading = 'checked' | 'flagged' | 'blank' | 'unclear' | 'conflict';
 export type PocketReadings = Map<string, Reading>;
+
+// 先在已有像素上排除空白窗，避免反复分配大块 ImageData。判码仍完全交给 jsQR。
+function hasInk({ width, data }: ImageData, left: number, top: number, w: number, h: number) {
+  let low = 255, high = 0;
+  for (let y = top; y < top + h; y += 4) {
+    for (let x = left; x < left + w; x += 4) {
+      const sample = data[(y * width + x) * 4]!;
+      low = Math.min(low, sample);
+      high = Math.max(high, sample);
+      if (high - low >= 24) return true;
+    }
+  }
+  return false;
+}
 
 // PK3 图版。以三个定位点测量每个码元的方向与大小，旋转后仍按纸面上下两格取样。
 function readBoxes({ data, width, height }: ImageData, qr: QRCode, left: number, top: number): Reading {
@@ -51,34 +64,45 @@ function readBoxes({ data, width, height }: ImageData, qr: QRCode, left: number,
 }
 
 export async function readPocketPhoto(file: File, sheet: PocketCheatSheetData, signal: AbortSignal) {
-  if (!file.size || file.size > captureFileLimit) return 'unknown';
   const allowed = new Set(sheet.panels.flatMap(panel => panel.items.map(row => row.code)));
   return scanPaperPhoto<PocketReadings | 'unknown' | 'mismatch'>(file, async (context, decode) => {
     const { width, height } = context.canvas;
     const pixels = context.getImageData(0, 0, width, height);
     const readings: PocketReadings = new Map();
     const step = Math.ceil(Math.max(width, height) / 10);
-    // 重叠分块，读出后遮住码，防止同一码在相邻区域重复计数。
-    for (let y = 0; y < height; y += step) {
-      await new Promise<void>(resolve => setTimeout(resolve, 0));
-      for (let x = 0; x < width; x += step) {
+    const centers = new Map<string, { x: number; y: number; size: number }>();
+    // 首轮完整检查异版和重复编号。缺号时沿两轴错开半步并加密，最多 (10² + 15²) 窗，每窗三次。
+    for (const shift of [0, Math.ceil(step / 2)]) {
+      if (readings.size === allowed.size) break;
+      const side = Math.ceil(step * 1.8), stride = shift ? Math.ceil(step * 0.7) : step;
+      for (let y = 0; y < height; y += stride) {
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
         signal.throwIfAborted();
-        const w = Math.min(width - x, Math.ceil(step * 1.8)), h = Math.min(height - y, Math.ceil(step * 1.8));
-        // 相邻两行可能处于同一个分块，遮掉已识别的码后再读。
-        for (let pass = 0; pass < 3; pass++) {
-          const qr = decode(context.getImageData(x, y, w, h).data, w, h, { inversionAttempts: 'dontInvert' });
-          if (!qr) break;
-          const match = /^PK3:([A-F0-9]{26}):(PK-\d\d)$/.exec(qr.data);
-          if (!match || match[1] !== sheet.version || !allowed.has(match[2]!)) return 'mismatch';
-          const code = match[2]!;
-          readings.set(code, readings.has(code) ? 'conflict' : readBoxes(pixels, qr, x, y));
-          const { topLeftCorner: a, bottomRightCorner: b } = qr.location;
-          const size = Math.hypot(a.x - b.x, a.y - b.y) * 0.8;
-          context.fillStyle = 'white';
-          context.fillRect(x + (a.x + b.x - size) / 2, y + (a.y + b.y - size) / 2, size, size);
+        const top = Math.max(0, y - shift), h = Math.min(height - top, side);
+        for (let x = 0; x < width; x += stride) {
+          const left = Math.max(0, x - shift), w = Math.min(width - left, side);
+          if (!hasInk(pixels, left, top, w, h)) continue;
+          for (let pass = 0; pass < 3; pass++) {
+            signal.throwIfAborted();
+            const qr = decode(context.getImageData(left, top, w, h).data, w, h, { inversionAttempts: 'dontInvert' });
+            if (!qr) break;
+            const match = /^PK3:([A-F0-9]{26}):(PK-\d\d)$/.exec(qr.data);
+            if (!match || match[1] !== sheet.version || !allowed.has(match[2]!)) return 'mismatch';
+            const code = match[2]!;
+            const { topLeftCorner: a, bottomRightCorner: b } = qr.location;
+            const size = Math.hypot(a.x - b.x, a.y - b.y) * 0.8;
+            const cx = left + (a.x + b.x) / 2, cy = top + (a.y + b.y) / 2;
+            context.fillStyle = 'white';
+            context.fillRect(cx - size / 2, cy - size / 2, size, size);
+            const prior = centers.get(code);
+            if (prior && Math.hypot(prior.x - cx, prior.y - cy) < Math.min(size, prior.size) / 4) break;
+            centers.set(code, { x: cx, y: cy, size });
+            readings.set(code, prior ? 'conflict' : readBoxes(pixels, qr, left, top));
+            if (shift && readings.size === allowed.size) return readings;
+          }
         }
       }
     }
     return readings.size ? readings : 'unknown';
-  });
+  }, signal);
 }

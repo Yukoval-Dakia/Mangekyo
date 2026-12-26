@@ -1,7 +1,8 @@
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import {
   deletionWatermark, exportLearnerArchive, FactNotFoundError, isFactUnavailable, isRecord,
-  iterateObjectCatalog, readFactsWithRevs, readFactWatermarkState, readSupersedingFacts, snapshotFactReaders,
+  iterateObjectCatalog, readCommandsLog, readFactRevHistory, readFactsWithRevs, readFactWatermarkState,
+  readSupersedingFacts, snapshotFactReaders,
   type Db, type ExternalSourceCheck, type FactId, type FactReadOptions, type FactSnapshot, type Json,
   type LiveFactRow, type ReadContext, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
@@ -17,6 +18,9 @@ import {
 import { readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { readBlockAnnotations } from '@mangekyo/module-content/views/textbook-elastic';
 import { playbook, playbookType } from '@mangekyo/module-learner/views/playbook';
+import {
+  declarePreferenceCommand, learnerPreferenceType, revisePreferenceCommand, setPreferencePurposesCommand,
+} from '@mangekyo/module-learner/views/understanding';
 import {
   allowsFolioPersonalTakeaway, allowsFolioSource, renderReadableStudyFolio, type StudyFolioInput,
 } from '@mangekyo/module-learner/views/readable-study-folio';
@@ -200,11 +204,30 @@ async function readSelections(
     ? new Set((await currentTakeaways(tx, 'teaching')).map(row => row.id))
     : undefined;
   const rows = await readFactsWithRevs(tx, {
-    types: [textbookPageType, organizerNoteType, ...ownWordsClaimTypes, playbookType],
+    types: [textbookPageType, organizerNoteType, ...ownWordsClaimTypes, playbookType, learnerPreferenceType],
     purpose: 'teaching',
     order: 'created_desc',
   });
+  // Purpose-only revisions do not establish authorship. Check the last value command, independently of the UI window.
+  const preferenceIds = rows.filter(row => row.type === learnerPreferenceType).map(row => row.id);
+  const history = await readFactRevHistory(tx, { factIds: preferenceIds, kind: 'value' });
+  const commands = new Map((await readCommandsLog(tx, {
+    ids: history.map(row => row.commandId),
+    types: [declarePreferenceCommand, revisePreferenceCommand, setPreferencePurposesCommand], states: ['done'],
+  })).map(cmd => [cmd.id, cmd.type]));
+  const latest = new Map(history.filter(row => commands.get(row.commandId) !== setPreferencePurposesCommand)
+    .map(row => [row.factId, row]));
   for (const { id, author, type, sticky } of rows) {
+    if (type === learnerPreferenceType) {
+      const declaration = latest.get(id);
+      if (declaration?.author !== 'learner' || !commands.has(declaration.commandId) || await isHeld(id)) continue;
+      const fact = await open(id);
+      const text = fact && isRecord(fact.value) && fact.value.text;
+      if (fact && typeof text === 'string') {
+        directives.push({ ...fact, id, author: declaration.author, source: 'preference', text, status: 'active' });
+      }
+      continue;
+    }
     if (type !== playbookType && author !== 'learner') continue;
     if (type === organizerNoteType && !sticky) continue;
     if (ownWordsClaimTypes.includes(type) && (optInNowIso !== undefined || !pins?.has(id))) continue;
@@ -265,7 +288,7 @@ async function readSelections(
     const fact = await openFactWith(research, id);
     if (!fact || !allowsFolioSource(fact, researchPurpose)) continue;
     const rule = trySync(() => standingDirective(fact.value));
-    if (rule) directives.push({ ...fact, status: rule.status, text: rule.text });
+    if (rule) directives.push({ ...fact, id, source: 'standing', status: rule.status, text: rule.text });
   }
   return { notes, methods, directives };
 }

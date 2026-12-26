@@ -58,7 +58,7 @@ export function HoverPreviewCard({
           <strong>{data.title}</strong>
           <span className="dw-hover-summary">{data.summary}</span>
           <span className="dw-hover-meta">
-            {data.spoilerProtected && <em className="dw-pill">未作答·防剧透</em>}
+            {data.spoilerProtected && <em className="dw-pill">预览已隐藏答案</em>}
             {data.witnesses?.length ? <span>依据 {data.witnesses.length} 条</span> : null}
           </span>
         </span>

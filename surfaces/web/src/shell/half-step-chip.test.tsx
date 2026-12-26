@@ -19,9 +19,11 @@ import { buildDignityPivotPrompt } from '../workbook-v2/DignityPivotBar';
 import { FocusedQuestionCard } from '../workbook-v2/FocusedQuestionCard';
 import { settings, turn } from './__tests__/companion-fixtures';
 
-function mount(mode: 'page' | 'lens', turns: Turn[], status: Session['status'] = 'ready') {
-  const initial: Session = { id: 'session', currentTurnId: turns.at(-1)!.turnId!, caseId: 'companion', status, turns };
-  return mountComponent(<CompanionCorePane mode={mode} settings={settings} initial={initial} active={false} />);
+function mount(mode: 'page' | 'lens', value: Session | Turn[], active = false) {
+  const initial: Session = Array.isArray(value)
+    ? { id: 'session', currentTurnId: value.at(-1)!.turnId!, caseId: 'companion', status: 'ready', turns: value }
+    : value;
+  return mountComponent(<CompanionCorePane mode={mode} settings={settings} initial={initial} active={active} />);
 }
 
 it.each(['page', 'lens'] as const)('MAN-429 %s 只给本轮实际引用编号，同名异源可分别打开', async mode => {
@@ -166,9 +168,7 @@ it.each(['failed', 'unconfirmed', 'transport', 'workspace', 'model'] as const)('
   const initial: Session = { id: 'session', currentTurnId: 't2', caseId: 'companion', turns: [turn], pendingAnswer: '保留的问题',
     status: failureKind === 'unconfirmed' ? 'unknown' : 'failed', failureKind, error: failureKind === 'failed' ? '' : '权限 超时 private-key' };
   const api = vi.spyOn(transport, 'api').mockResolvedValue({ ...initial, status: 'ready', currentTurnId: 't3', turns: [turn] });
-  await using view = scoped(await mountComponent(
-    <CompanionCorePane mode="page" settings={settings} initial={initial} active={false} />,
-  ));
+  await using view = scoped(await mount('page', initial));
   const guide = view.container.querySelector('.recovery-guide')!; expect(view.container.textContent).toContain('保留的问题');
   expect(guide.textContent).not.toMatch(/超时|private-key/);
   expect(guide.querySelector('a')?.getAttribute('href')).toBe(failureKind === 'workspace' ? '/me?section=privacy'
@@ -184,9 +184,8 @@ it.each(['$Q', '$$Q', '\\(Q'] as const)('MAN-377 断流和截断保留正文及�
   vi.stubGlobal('EventSource', { CLOSED: 2 });
   const session: Session = { id: 'session', currentTurnId: 't2', caseId: 'companion', status: 'pending', turns: [], pendingAnswer: '原题' };
   const { stream, emit, complete } = mockSessionStream(); const api = vi.spyOn(transport, 'api').mockResolvedValue(session);
-  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(); await using view = scoped(await mountComponent(
-    <CompanionCorePane mode="lens" settings={settings} initial={session} active />,
-  ));
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+  await using view = scoped(await mount('lens', session, true));
   const text = '先看 $x^2$，然后 ' + tail; await act(async () => {
     emit('delta', { turnId: 't2', seq: 0, delta: text }); stream.onerror!(new Event('error'));
   });
@@ -199,9 +198,7 @@ it.each(['$Q', '$$Q', '\\(Q'] as const)('MAN-377 断流和截断保留正文及�
   const partialCopy = [...view.container.querySelectorAll('button')].find(b => b.textContent === '复制已生成')!;
   await clickElement(partialCopy); expect(write).toHaveBeenCalledWith(text);
   {
-    await using reopened = scoped(await mountComponent(
-      <CompanionCorePane mode="page" settings={settings} initial={failed} active={false} />,
-    ));
+    await using reopened = scoped(await mount('page', failed));
     expect(reopened.container.textContent).toContain(tail); expect(reopened.container.textContent).toContain('复制已生成');
   }
   const partial = view.container.querySelector('.turn-message')!;
@@ -232,9 +229,8 @@ it.each(['page', 'lens'] as const)('MAN-299 %s 追问用 MKX 作答，跳过不�
     checkId: 'probe', promptMkx: '<InputSlot inputKind="text" label="你的判断" bindSlot="s"/>', fallback: '速度减半会怎样？',
     slots: [{ slotId: 's', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }], skippable: mode === 'page',
   };
-  localStorage.setItem('mangekyo:visual-mode', mode === 'page' ? 'simple' : 'rich'); await using view = scoped(await mountComponent(
-    <CompanionCorePane mode={mode} settings={settings} initial={session} active />,
-  ));
+  localStorage.setItem('mangekyo:visual-mode', mode === 'page' ? 'simple' : 'rich');
+  await using view = scoped(await mount(mode, session, true));
   await act(async () => {
     emit('delta', { turnId: 't2', seq: 0, delta: '先想一下。' });
     for (const name of ['progress', 'interaction_prompt']) {
@@ -442,8 +438,7 @@ it('MAN-670 40A/40B 快捷求助仅预填草稿，梯级提示先验回执，两
   };
   const q = (el: HTMLElement, sel: string) => el.querySelector<HTMLButtonElement>(sel);
   const click = (el: HTMLElement, sel: string) => clickElement(q(el, sel)!);
-  const page = (initial: Session) =>
-    mountComponent(<CompanionCorePane mode="page" active settings={settings} initial={initial} />);
+  const page = (initial: Session) => mount('page', initial, true);
   const exp = (k: 'level' | 'itemId' | 'turnId') => exposures.map(e => [e[k], e.phase]);
   const delta = (turnId: string, d: string, seq = 0) => act(async () => emit('delta', { turnId, seq, delta: d }));
   vi.spyOn(transport, 'api').mockImplementation(async (path, init) => {
@@ -582,9 +577,7 @@ it('MAN-402 续讲后历史保留可折叠未完成原问与截断片段，撤�
     id: 's-402', currentTurnId: 't2', caseId: 'companion', status: 'ready', turns: [interrupted, resumed],
   };
   const read = vi.spyOn(transport, 'api').mockResolvedValue(session);
-  await using view = scoped(await mountComponent(
-    <CompanionCorePane mode="page" settings={settings} initial={session} active />,
-  ));
+  await using view = scoped(await mount('page', session, true));
   expect(view.container.querySelector('.recovery-guide')).toBeNull();
   const row = view.container.querySelector('li[data-interrupted="true"]')!;
   expect(row.textContent).toContain('求斜面加速度');
@@ -602,9 +595,7 @@ it('MAN-402 续讲后历史保留可折叠未完成原问与截断片段，撤�
   const noDraft: Session = {
     ...session, turns: [{ ...interrupted, interruptedReply: undefined }, resumed],
   };
-  await using clean = scoped(await mountComponent(
-    <CompanionCorePane mode="lens" settings={settings} initial={noDraft} active={false} />,
-  ));
+  await using clean = scoped(await mount('lens', noDraft));
   const emptyRow = clean.container.querySelector('li[data-interrupted="true"]')!;
   expect(emptyRow.textContent).toContain('求斜面加速度');
   expect(emptyRow.textContent).toContain('机密笔记回执');
@@ -615,7 +606,7 @@ it('MAN-402 续讲后历史保留可折叠未完成原问与截断片段，撤�
 });
 
 it('MAN-532 课堂首条与后续普通追问按显式身份展示，与互动回执交替无串轮且种子不冒充发问', async () => {
-  const { block, pane } = classroomFixture();
+  const { api, block, pane } = classroomFixture();
   const roomSession: Session = {
     id: 'session', caseId: 'companion', status: 'ready', currentTurnId: 'c3',
     interactionReceipts: [{
@@ -627,7 +618,7 @@ it('MAN-532 课堂首条与后续普通追问按显式身份展示，与互动�
       { ...turn, turnId: 'c3', answer: '第三条普通追问', message: '讲师三答' },
     ],
   };
-  vi.spyOn(transport, 'api').mockResolvedValue(roomSession);
+  api.mockResolvedValue(roomSession);
   await using view = scoped(await mountComponent(pane(block)));
   await vi.waitFor(() =>
     expect(view.container.querySelectorAll('.companion-drawer-user')).toHaveLength(3),
@@ -635,7 +626,7 @@ it('MAN-532 课堂首条与后续普通追问按显式身份展示，与互动�
   const bubbles = [...view.container.querySelectorAll('.companion-drawer-user')].map(n => n.textContent);
   expect(bubbles).toEqual(['第一条手写追问', '第二条互动追问', '第三条普通追问']);
   expect(view.container.querySelectorAll('.mkx-interaction')).toHaveLength(1);
-  vi.spyOn(transport, 'api').mockResolvedValue({
+  api.mockResolvedValue({
     ...roomSession, interactionReceipts: [],
     turns: [
       { ...turn, turnId: 'session', answer: '开课指令', message: '开场讲解' },
@@ -675,30 +666,30 @@ it('MAN-482 随堂草稿刷新恢复、隔离、局部清理、防丢提醒与�
     <ClassroomHandoutPane room={room} focusedBlockId={null} onFocusBlock={vi.fn()}
       onRoomUpdated={onUpdate} onArchive={vi.fn(async () => true)} archiving={false} />
   );
-  const v1 = await mountComponent(renderPane(makeRoom()));
+  const mountRoom = async (room = makeRoom()) => scoped(await mountComponent(renderPane(room)));
+  const expectLeaveWarning = () => {
+    const leave = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(leave);
+    expect(leave.defaultPrevented).toBe(true);
+  };
+  const v1 = await mountRoom();
   await setInputValue(v1.container.querySelector('textarea')!, '24 m 演算');
   await clickElement(v1.container.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]!);
   expect(writeCalls()).toHaveLength(0);
   const reprepare = () => [...v1.container.querySelectorAll<HTMLButtonElement>('button')]
     .find(b => b.textContent?.includes('重新备好讲义'))!;
   expect(reprepare().disabled).toBe(true);
-  const leave = new Event('beforeunload', { cancelable: true });
-  window.dispatchEvent(leave);
-  expect(leave.defaultPrevented).toBe(true);
+  expectLeaveWarning();
   await v1.unmount();
 
   const polled = makeRoom({ rev: 5 }, [q1, q2]);
   polled.handout!.rev = 4;
-  await using v2 = scoped(await mountComponent(renderPane(polled)));
+  await using v2 = await mountRoom(polled);
   expect(v2.container.querySelector('textarea')!.value).toBe('24 m 演算');
   expect(v2.container.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]!.checked).toBe(true);
   expect(v2.container.querySelectorAll('[data-restored-draft="true"]')).toHaveLength(2);
   expect(writeCalls()).toHaveLength(0);
 
-  submit.mockImplementationOnce(async u => {
-    if (String(u).includes('/submit')) throw new transport.ApiError(503);
-    return {};
-  });
   submit.mockImplementation(async u => {
     if (String(u).includes('/submit')) throw new transport.ApiError(503);
     return {};
@@ -719,37 +710,37 @@ it('MAN-482 随堂草稿刷新恢复、隔离、局部清理、防丢提醒与�
   expect(v2.container.querySelector('textarea')).toBeNull();
   expect(v2.container.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]!.checked).toBe(true);
 
-  await using other = scoped(await mountComponent(renderPane(makeRoom({ id: 'ROOM2', sessionId: 'SESS2' }))));
-  expect(other.container.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]!.checked).toBe(false);
-
   const revisedQ2: HandoutBlock = { ...q2, snapshot: { ...q2.snapshot, prompt: '新版题干' } };
-  await using revised = scoped(await mountComponent(renderPane(makeRoom({}, [answeredQ1, revisedQ2]))));
-  expect(revised.container.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]!.checked).toBe(false);
-  expect(revised.container.querySelector('[data-restored-draft="true"]')).toBeNull();
+  for (const room of [makeRoom({ id: 'ROOM2', sessionId: 'SESS2' }), makeRoom({}, [answeredQ1, revisedQ2])]) {
+    await using isolated = await mountRoom(room);
+    expect(isolated.container.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]!.checked).toBe(false);
+    expect(isolated.container.querySelector('[data-restored-draft="true"]')).toBeNull();
+  }
 
-  await using archived = scoped(await mountComponent(renderPane(makeRoom({ status: 'archived' }))));
+  await using archived = await mountRoom(makeRoom({ status: 'archived' }));
   expect(archived.container.querySelector('textarea')).toBeNull();
 
-  await using authView = scoped(await mountComponent(renderPane(makeRoom())));
-  await setInputValue(authView.container.querySelector('textarea')!, '待撤权草稿');
-  await act(async () => { window.dispatchEvent(new Event(transport.AUTH_REQUIRED_EVENT)); });
-  expect(authView.container.querySelector('textarea')!.value).toBe('');
-  expect(sessionStorage.length).toBe(0);
-
-  await setInputValue(authView.container.querySelector('textarea')!, '删除代次前草稿');
-  await act(async () => {
-    localStorage.setItem('mangekyo:lifecycle-watermark', '2');
-    window.dispatchEvent(new Event('mangekyo:lifecycle-watermark'));
-  });
-  expect(authView.container.querySelector('textarea')!.value).toBe('');
-  expect(sessionStorage.length).toBe(0);
+  await using authView = await mountRoom();
+  const watermark = 'mangekyo:lifecycle-watermark';
+  const advanceWatermark = (value: string) => {
+    localStorage.setItem(watermark, value);
+    window.dispatchEvent(new Event(watermark));
+  };
+  for (const [draft, invalidate] of [
+    ['待撤权草稿', () => window.dispatchEvent(new Event(transport.AUTH_REQUIRED_EVENT))],
+    ['删除代次前草稿', () => advanceWatermark('2')],
+  ] as const) {
+    await setInputValue(authView.container.querySelector('textarea')!, draft);
+    await act(async () => { invalidate(); });
+    expect(authView.container.querySelector('textarea')!.value).toBe('');
+    expect(sessionStorage.length).toBe(0);
+  }
 
   await setInputValue(authView.container.querySelector('textarea')!, '同帧不复活草稿');
   const authRadios = () => authView.container.querySelectorAll<HTMLInputElement>('input[type="radio"]');
   await clickElement(authRadios()[1]!);
   await act(async () => {
-    localStorage.setItem('mangekyo:lifecycle-watermark', '3');
-    window.dispatchEvent(new Event('mangekyo:lifecycle-watermark'));
+    advanceWatermark('3');
     authRadios()[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
   });
   expect(authRadios()[0]!.checked).toBe(true);
@@ -759,12 +750,10 @@ it('MAN-482 随堂草稿刷新恢复、隔离、局部清理、防丢提醒与�
   expect(stored).not.toContain('同帧不复活草稿');
 
   vi.spyOn(sessionStorage, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError'); });
-  await using failView = scoped(await mountComponent(renderPane(makeRoom())));
+  await using failView = await mountRoom();
   await setInputValue(failView.container.querySelector('textarea')!, '离线暂存失败');
   expect(failView.container.querySelector('.m3-banner[data-tone="amber"]')).toBeTruthy();
-  const unload = new Event('beforeunload', { cancelable: true });
-  window.dispatchEvent(unload);
-  expect(unload.defaultPrevented).toBe(true);
+  expectLeaveWarning();
 });
 
 it('MAN-579 自动解挂区分 pagehide 与切换会话，流断连不主动取消且不重复发请求', async () => {
@@ -774,32 +763,28 @@ it('MAN-579 自动解挂区分 pagehide 与切换会话，流断连不主动取�
     checkId: 'probe-579', promptMkx: '<InputSlot inputKind="text" label="作答" bindSlot="s"/>',
     fallback: '写答案', slots: [{ slotId: 's', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }],
   };
-  const { stream, emit } = mockSessionStream();
   vi.spyOn(transport, 'api').mockResolvedValue(session);
   const fetchSpy = vi.spyOn(transport, 'apiFetch').mockResolvedValue(new Response('{}'));
-  const view1 = await mountComponent(<CompanionCorePane mode="page" settings={settings} initial={session} active />);
-  await act(async () => {
-    emit('progress', { session, phase: 'checking' }, 't2:1');
-    emit('interaction_prompt', { session, phase: 'checking', prompt }, 't2:1');
-  });
-  await act(async () => { stream.onerror!(new Event('error')); });
-  expect(fetchSpy).not.toHaveBeenCalled();
-  await act(async () => { window.dispatchEvent(new Event('pagehide')); });
-  await view1.unmount();
-  await Promise.resolve();
-  const abandonCalls = () => fetchSpy.mock.calls.filter(([p]) => String(p).endsWith('/abandon'));
-  expect(abandonCalls()).toHaveLength(1);
-  expect(JSON.parse(String(abandonCalls()[0]![1]?.body))).toEqual({ turnId: 't2', reason: 'pagehide' });
-
-  fetchSpy.mockClear();
-  const s2 = mockSessionStream();
-  const view2 = await mountComponent(<CompanionCorePane mode="page" settings={settings} initial={session} active />);
-  await act(async () => {
-    s2.emit('progress', { session, phase: 'checking' }, 't2:2');
-    s2.emit('interaction_prompt', { session, phase: 'checking', prompt }, 't2:2');
-  });
-  await view2.unmount();
-  await Promise.resolve();
-  expect(abandonCalls()).toHaveLength(1);
-  expect(JSON.parse(String(abandonCalls()[0]![1]?.body))).toEqual({ turnId: 't2', reason: 'switch_session' });
+  for (const [reason, eventId] of [['pagehide', 't2:1'], ['switch_session', 't2:2']] as const) {
+    fetchSpy.mockClear();
+    const { stream, emit } = mockSessionStream();
+    const view = await mount('page', session, true);
+    try {
+      await act(async () => {
+        emit('progress', { session, phase: 'checking' }, eventId);
+        emit('interaction_prompt', { session, phase: 'checking', prompt }, eventId);
+      });
+      if (reason === 'pagehide') {
+        await act(async () => { stream.onerror!(new Event('error')); });
+        expect(fetchSpy).not.toHaveBeenCalled();
+        await act(async () => { window.dispatchEvent(new Event('pagehide')); });
+      }
+    } finally {
+      await view.unmount();
+    }
+    await Promise.resolve();
+    const calls = fetchSpy.mock.calls.filter(([path]) => String(path).endsWith('/abandon'));
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(String(calls[0]![1]?.body))).toEqual({ turnId: 't2', reason });
+  }
 });

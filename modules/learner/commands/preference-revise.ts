@@ -19,7 +19,10 @@ export default defineCommand({
         kind: 'correct',
         id: input.id,
         expectedRev: input.expectedRev,
-        data: input.preserveScope ? { ...prior, text: input.data.text } : input.data,
+        data: input.preserveScope ? {
+          ...prior, text: input.data.text,
+          tags: prior.tags.filter(tag => tag !== 'onboarding' && !tag.startsWith('onboarding-day:')),
+        } : input.data,
       },
     ];
   },

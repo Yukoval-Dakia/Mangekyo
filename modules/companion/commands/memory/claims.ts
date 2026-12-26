@@ -1,7 +1,8 @@
 import type { CommandContext, FactSnapshot, FactWrite } from '@mangekyo/kernel';
 import {
-  ClaimInputError, claimType, editableTurnDirective, matchesClaimEvidence, requirePreservedObjectScope, type ClaimRef,
+  ClaimInputError, claimType, editableTurnDirective, requirePreservedObjectScope, type ClaimRef,
 } from '../../views/claim.ts';
+import { verifyTurnQuote } from '../../views/claim-witness.ts';
 import type { beliefInput } from './belief-input.ts';
 
 export async function readClaimPredecessor(ctx: CommandContext, expected: ClaimRef) {
@@ -19,8 +20,7 @@ export async function writeTurnClaims(ctx: CommandContext, entries: ReturnType<t
   for (const { id, data } of entries) {
     if (data.authority !== 'directive') throw new ClaimInputError('对话记忆仅接受主权规则 directive。');
     const ev = data.evidence_refs[0]!;
-    const source = await ctx.read.fact(ev.id, { mode: 'following' });
-    if (!allowsTeaching(source) || !matchesClaimEvidence(source, ev, ev.excerpt, ev.start)) throw new ClaimInputError('本轮教学用途或原话已变化。');
+    if (!await verifyTurnQuote(ctx.read, ev)) throw new ClaimInputError('本轮教学用途或原话已变化。');
     if (data.supersedes) {
       const target = await readClaimPredecessor(ctx, data.supersedes);
       if (!allowsTeaching(target)) throw new ClaimInputError('目标记忆不允许教学用途。');

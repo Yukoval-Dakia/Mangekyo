@@ -10,7 +10,7 @@ import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook
 import { workbookAttempt, workbookAttemptType, WorkbookSourceMismatch } from '@mangekyo/module-activity/views/workbook-values';
 import { witnessList } from '@mangekyo/module-learner/views/memory-evidence';
 import {
-  projectThresholdAnthology, sanitizeMirrorExcerpt, type AnthologyInput, type MasteryMirrorResult,
+  projectThresholdAnthology, type AnthologyInput,
 } from '@mangekyo/module-learner/views/mastery-mirror';
 import {
   isModelCompetitionOutput, modelCompetitionDeriver, modelCompetitionType,
@@ -53,11 +53,11 @@ export async function readGrowthHolds(tx: ReadTransaction, check: ExternalSource
   return { held, include, growth, excluded, suppressedItems, selectAttempts };
 }
 
-export function teachingFacts(read: FactReader, held: ReadonlySet<string>) {
+export function teachingFacts(read: FactReader, held: ReadonlySet<string>, use: 'storage' | 'teaching' = 'teaching') {
   return memoAsync(async (id: FactId) => {
     if (held.has(id)) return;
     const fact = await openFactWith(read, id);
-    return fact && allowsFolioSource(fact) ? fact : undefined;
+    return fact && allowsFolioSource(fact, use) ? fact : undefined;
   });
 }
 type Open = ReturnType<typeof teachingFacts>;
@@ -124,32 +124,27 @@ async function readWitness(
   const work = {
     workRefId: `${submission.id}:${row.itemId}`, conceptId, occurredAt: attempt.submittedAt, href: `/papers/${attempt.paperId}?${query}`,
   };
-  return { work, title, excerpt, feedbackCorrect, highLoad: Boolean(attempt.pacing) || attempt.paper.questions.length >= 4 };
+  const highLoad = Boolean(attempt.pacing) || attempt.paper.questions.length >= 4;
+  return { work, title, excerpt, feedbackCorrect, question, attempt, answer, highLoad };
 }
 
-// 成长镜已按独立证据选定两端。仅为原题位补充教学授权仍有效的本人作答，不从实证录另选一对。
-export async function withMirrorAnswers(
-  mirror: MasteryMirrorResult, attempts: readonly ConceptEvidenceRow[], read: FactReader, excluded: ReadonlySet<string>,
-): Promise<MasteryMirrorResult> {
-  if (mirror.status !== 'ready') return mirror;
-  const { card } = mirror;
-  const open = teachingFacts(read, excluded);
-  const openAttempt = openAttempts(read, open);
-  const resolve = async (workRefId: string) => {
-    const row = attempts.find(r => r.conceptId === card.conceptId && `${r.submission.id}:${r.itemId}` === workRefId);
-    return row && readWitness(row, open, openAttempt, excluded);
-  };
-  const past = await resolve(card.past.workRefId);
-  const present = await resolve(card.present.workRefId);
-  return {
-    ...mirror,
-    card: {
-      ...card,
-      past: past ? { ...card.past, stuckExcerpt: sanitizeMirrorExcerpt(past.excerpt), href: past.work.href } : card.past,
-      present: present ? {
-        ...card.present, independentStepExcerpt: sanitizeMirrorExcerpt(present.excerpt), href: present.work.href,
-      } : card.present,
+// 只重开同一用途内已通过本人提交、题源与判分核验的原答。历史题位不得回退到最新提交。
+export function workWitnessReader(read: FactReader, excluded: ReadonlySet<string>, use: 'storage' | 'teaching') {
+  const open = teachingFacts(read, excluded, use);
+  const openAttempt = openAttempts({
+    async fact(id, options) {
+      if (excluded.has(id)) throw new WorkbookSourceMismatch('题源已暂缓。');
+      return read.fact(id, options);
     },
+  }, open);
+  return async (row: ConceptEvidenceRow) => {
+    if (row.submission.type !== workbookAttemptType || !Number.isFinite(Date.parse(row.occurredAt))) return;
+    const witness = await readWitness(row, open, openAttempt, excluded);
+    if (!witness || witness.work.occurredAt !== row.occurredAt) return;
+    const { question, attempt } = witness;
+    const ref = question.sourceQuestionRef;
+    if (ref ? ref.id !== row.questionId || ref.rev !== row.questionRev : attempt.paperId !== row.questionId) return;
+    return witness;
   };
 }
 

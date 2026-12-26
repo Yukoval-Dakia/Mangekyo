@@ -71,6 +71,7 @@ import {
   isWorkspaceAssessmentSlot, workspaceAssessmentBasis, type WorkspaceAssessmentBasis,
 } from '../knowledge/workspace-read.ts';
 import { readCurrentLearningObject, type OpenedCurrentLearningObject } from '../knowledge/current-learning-object.ts';
+import { reopenBlindStrategy } from '../knowledge/organizer.ts';
 import { openGraphEvolutionTools } from './graph-evolution.ts';
 import { openLearningTools } from './learning-tools.ts';
 import { isMemoryConflict, openTurnMemory } from './memory-management.ts';
@@ -199,6 +200,7 @@ export async function loadTeachingCraft(
       recentIndependentSuccess: calibration.recentOutcome === 'correct',
     }),
     ...(calibration?.recentIndependentSuccess && { recentIndependentSuccess: true }),
+    ...(calibration?.independentTransferSolved && { independentTransferSolved: true }),
     ...(carePaused ? { carePaused: true } : {}),
     ...(sealed ? { sealedAssessment: true } : {}),
     ...(refusal ? { hasActiveRefusal: true } : {}),
@@ -302,6 +304,8 @@ export async function teach(
   let contextInputs: readonly ReturnType<typeof workspaceInput>[] = [];
   let checkpointInputs: Manifest['inputs'] = [];
   let answered = false;
+  let checkCount = 0;
+  let blindRef: string | undefined;
   let visibleDraft = '';
   let usesPersonalRecall = false;
   let memoryScene: 'companion_turn' | 'classroom_prep' = 'companion_turn';
@@ -349,6 +353,7 @@ export async function teach(
   }
 
   async function revalidateInputs(tx: ReadTransaction, use: 'publish' | 'dispatch' = 'publish') {
+    if (blindRef && !await reopenBlindStrategy(tx, blindRef, maySend)) stale();
     if ((checkTurnAccount && !(await checkTurnAccount())) || (attachmentOrigin && !(await attachmentCurrent(tx, attachmentOrigin))))
       stale();
     if (usesPersonalRecall && await readPaused(tx, stableId('care-pause', learner), carePause)) stale();
@@ -449,9 +454,10 @@ export async function teach(
           checkpointInputs = parseManifest(stream.manifest).inputs;
           if (checkpointInputs.length) ledger.markWorkspaceDispatch();
           for (const witness of await savedExternalSourceWitnesses(tx, checkpointInputs)) ledger.trackExternal(witness);
-          answered = (await listFactIds(tx, {
-            types: ['activity.interactiveCheck'], purpose, jsonField: ['turnId', slotKey], limit: 1,
-          })).length > 0;
+          checkCount = (await listFactIds(tx, {
+            types: ['activity.interactiveCheck'], purpose, jsonField: ['turnId', slotKey], limit: 2,
+          })).length;
+          answered = checkCount > 0;
         }
       }
       return { turn, submission };
@@ -476,6 +482,21 @@ export async function teach(
     checkTurnAccount = prepared.checkTurnAccount;
     if (submission.workspaceRevision) authorizeWorkspaceRecipient = authorizeWorkspace;
     if (submission.workspaceRevision) maySend.recipientId = makeRecipientId(modelRecipientId(settings, submission.workspaceRevision));
+    const binding = /^> \[\[blind:([^\]\n]+)\]\]$/m.exec(submission.answer ?? '')?.[1];
+    let blindItems;
+    if (binding) {
+      if (!submission.workspaceRevision || submission.turnOnly || submission.classroom || submission.attachment ||
+          submission.currentObject || submission.caseId !== 'companion') stale();
+      await authorizeWorkspace();
+      const selected = await host.snapshot(tx => reopenBlindStrategy(tx, binding, maySend)) ?? stale();
+      blindRef = binding;
+      blindItems = selected.pack.items;
+      ledger.markWorkspaceDispatch();
+      for (const fact of selected.basis) {
+        ledger.trackFact(fact.ref.id, fact);
+        ledger.trackExternal(toWitness(fact, 'following'));
+      }
+    }
 
     const onProgress = createTurnProgressHandler({
       learningV1,
@@ -634,10 +655,15 @@ export async function teach(
         {
           onRecallExposure: items => { exposures = items; },
           slotKey, slotType, submission, learningV1, ...(memoryTurn && { memoryTurn }), ledger,
+          ...(blindItems && { blindEvidence: JSON.stringify({
+            discrimination: blindItems.map(({ questionId, questionRev, conceptId, prompt }) =>
+              ({ questionId, questionRev, conceptId, prompt })),
+          }) }),
           ...(!submission.turnOnly && submission.caseId === 'companion' &&
             (!submission.classroom || submission.classroom.mode === 'chat') && {
               interaction: learnerInteraction(
                 db, submission.sessionId, slotKey, settings.visualMode === 'simple', answered, Boolean(submission.classroom),
+                blindItems, checkCount,
               ),
             }),
           allowDirectiveDraft: !origin.turnOnly && origin.attachment?.mode !== 'prepare',
@@ -784,6 +810,10 @@ export async function teach(
             if (context.dialoguePacing === 'gentle_probe') guard = context.guard;
             craftEvidence = {
               ...context.craft,
+              // A concept estimate cannot attest to the whole submission selected for this turn.
+              ...(currentObject?.root.type === 'activity.workbookAttempt' && {
+                independentTransferSolved: false, recentIndependentSuccess: false,
+              }),
               ...(currentObject?.root.type === 'activity.organizerNote' && { hasBridgeEvidence: true }),
               ...(jit?.context.slots.bridge?.oldMistake && { hasOldMistake: true }),
             };

@@ -18,7 +18,7 @@ import { legacyRubricInput, rubricAssessmentIdentity } from './workbook-assessme
 import {
   parseWorkbookAttachmentSource, projectWorkbookAttemptAttachments,
 } from './workbook-attachments.ts';
-import { readFrozenWorkbookBank } from './workbook-bank.ts';
+import { readableWorkbookHistory, readFrozenWorkbookBank } from './workbook-bank.ts';
 import { historicalWorkbookMount, memoWorkbookFacts, withWorkbookWorkspaceBasis } from './workbook-context-read.ts';
 import {
   correctionCompleted, gradeWorkbookCorrectionAnswer, openWorkbookCorrectionTarget, personalWorkbookCorrections,
@@ -107,8 +107,9 @@ export async function readWorkbookPaperSnapshot(
   if (type !== workbookPaperType) return null;
   const read = storageRead(tx);
   const fact = await read.fact(id, { mode: 'following' });
-  const paper = workbookPaper(fact.value);
-  await readFrozenWorkbookBank(read, paper, undefined, mode === 'history' ? tx : undefined);
+  const original = workbookPaper(fact.value);
+  const paper = mode === 'history' ? await readableWorkbookHistory(read, original, tx) : original;
+  if (mode !== 'history') await readFrozenWorkbookBank(read, paper);
   return { paper, revision: fact.ref.rev, epoch: fact.accessEpoch, teaching: allowsPurpose(fact.purpose, 'teaching') };
 }
 
@@ -208,11 +209,13 @@ export async function loadWorkbookDetail<
     : await projectQuestions(paper, { paper: { id: paperId, rev: revision }, epoch });
   const sources = withWorkbookWorkspaceBasis(read);
   const attempts = [];
-  for (const { id, rev, attempt, fact, appeals } of submissions) {
-    const bank = await catchUnavailable(
-      () => readFrozenWorkbookBank(read, attempt.paper, undefined, tx).then(() => true), isWorkbookUnavailable,
+  for (const { id, rev, attempt: original, fact, appeals } of submissions) {
+    const visible = await catchUnavailable(
+      () => readableWorkbookHistory(read, original.paper, tx), isWorkbookUnavailable,
     );
-    if (!bank) continue;
+    if (!visible) continue;
+    const attempt = visible === original.paper ? original : visibleAttempt(original, visible);
+    if (attempt.focusIds && !attempt.focusIds.length) continue;
     const mount = await historicalWorkbookMount(tx, paperId, fact, read, isWorkbookUnavailable);
     if (!mount && attempt.paperRev !== undefined) continue;
     const frozen = mount ? { questions: await projectQuestions(attempt.paper, mount), paperRev: mount.paper.rev } : { questions: [] };
@@ -243,7 +246,8 @@ export async function loadWorkbookDetail<
       : formal?.view;
     attempts.push({
       ...view, ...(Object.keys(stepVerdicts).length ? { stepVerdicts } : {}),
-      ...(mount?.paper.rev !== revision && !sameWorkbookJson(attempt.paper, paper) && { redoUnavailable: true }),
+      ...((attempt !== original || (mount?.paper.rev !== revision && !sameWorkbookJson(attempt.paper, paper))) &&
+        { redoUnavailable: true }),
       ...(!sealedPractice && !snapshot.pending && {
         teaching: Boolean(snapshot.teaching && allowsPurpose(fact.purpose, 'teaching')),
       }),
@@ -256,6 +260,18 @@ export async function loadWorkbookDetail<
     id: paperId, revision, title: paper.title, savedAt: paper.savedAt, source, questions, attempts,
     ...(sealedPractice ? { sealedPractice: true as const } : { pacingVersion: 1 as const }),
     ...(paper.assessmentRelease ? { assessmentReleaseRef: paper.assessmentRelease.releaseRef } : {}),
+  };
+}
+
+function visibleAttempt(original: WorkbookAttempt, paper: WorkbookPaper): WorkbookAttempt {
+  const ids = new Set(paper.questions.map(q => q.id));
+  const { pacing: _timing, process: _process, questionAttachments, focusIds, ...base } = original;
+  const restrict = <T>(rows: Readonly<Record<string, T>>) =>
+    Object.fromEntries(Object.entries(rows).filter(([id]) => ids.has(id)));
+  return {
+    ...base, paper, answers: restrict(base.answers), feedback: base.feedback.filter(f => ids.has(f.questionId)),
+    focusIds: (focusIds ?? paper.questions.map(q => q.id)).filter(id => ids.has(id)),
+    ...(questionAttachments && { questionAttachments: restrict(questionAttachments) }),
   };
 }
 

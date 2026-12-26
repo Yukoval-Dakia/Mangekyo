@@ -146,6 +146,7 @@ export async function openWorkbookCorrectionTarget(
     throw new WorkbookSourceMismatch('在这份作答中找不到已提交的题位。');
   }
   await openAnsweredItem(withWorkbookWorkspaceBasis(read), attempt, question);
-  await readFrozenWorkbookBank(read, attempt.paper, undefined, historyTx);
+  const basis = attempt.paper.assessmentRelease ? attempt.paper : { ...attempt.paper, questions: [question] };
+  await readFrozenWorkbookBank(read, basis, undefined, historyTx);
   return { fact, attempt, question, index };
 }

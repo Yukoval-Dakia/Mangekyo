@@ -1,4 +1,4 @@
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import { factId, isFactUnavailable, listEffectRows, listWorkRows } from '@mangekyo/kernel/host-api';
 import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
 import { arithmeticPracticePaperId, practiceCustodyId } from '@mangekyo/module-activity/views/sealed-practice';
@@ -9,18 +9,81 @@ import { learningPythonReadLabel } from '@mangekyo/teaching/question-read-receip
 import { studioLearner } from '../../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../../core/record-flow.ts';
 import { collectCalibration } from '../../companion/metacognitive-evidence.ts';
+import { openWorkspaceAccess } from '../../companion/workspace-access.ts';
 import { openLearningTestTools } from '../../companion/test/companion-test-helpers.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import {
-  displayPaperItems, expectNoLeaks, lockedWrite, mutateFactAccess, seedStudioFact, studioPgTest,
+  displayPaperItems, expectNoLeaks, lockedWrite, mutateFactAccess, seedStudioBatch, seedStudioFact, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { readMasterySnapshot } from '../../knowledge/graph-mastery-read.ts';
 import {
   companionHolder, conceptId, fixture, id, linkedQuestion, paperId, linkSource, saveSource, scopedPython,
-  seedPaperAttempt,
+  seedPaperAttempt, sourcedQuestion,
 } from './workbook-evidence.ts';
 
 const purpose = 'teaching';
+type Exercise = Awaited<ReturnType<typeof fixture>>;
+
+async function combination(base: Exercise) {
+  const other = id('second');
+  await base.createConcept('second', other, '第二概念');
+  const { item, source } = await sourcedQuestion(base, 'new', '解 2x+1=5');
+  await linkSource(base.send, source, 'new-a');
+  await linkSource(base.send, source, 'new-b', other);
+  return { ...item, conceptIds: [conceptId, other] };
+}
+
+const calibration = (base: Exercise, focusId: string, submittedAtMs = Date.parse(base.now)) =>
+  base.host.snapshot(tx => collectCalibration(tx, { focusId, guard: { localHour: 12 }, submittedAtMs }));
+
+for (const swap of [false, true]) {
+  studioPgTest(`MAN-557/584 同刻不同提交与同卷换号共用前史 (swap=${swap})`, async db => {
+    const base = await fixture(db);
+    const a = await linkedQuestion(base);
+    const b = await combination(base);
+    const [x, y] = swap ? [b, a] : [a, b];
+    const { paper } = await seedPaperAttempt(base, {
+      paperKey: 'both', attemptKey: swap ? 's2' : 's1', questions: [x, { ...y, id: 'q2' }], display: ['q1', 'q2'],
+      answer: swap ? { q1: '2', q2: '1' } : { q1: '1', q2: '2' }, grant: true,
+    });
+    const same = await seedPaperAttempt(base, {
+      paperKey: 'same', attemptKey: swap ? 's1' : 's2', questions: [a], display: ['q1'], grant: true,
+    });
+    const tools = openLearningTestTools(db, id('paired'), { saveBelief: async () => '', onDelivered() {} });
+    const query = { method: 'evidence_slice' as const, args: { paper_ids: [paper, same.paper] } };
+    const result = await tools.preparePython([query], 1);
+    if (!result.ok) throw new Error(JSON.stringify(result));
+    const item = { item_novelty: 'isomorphic', help_level: 'independent' };
+    // 后提交的同源重做已有判分反馈，即使作答时间相同也不能推断独立。
+    expect(result.values[0]).toMatchObject({
+      omissions: [{ ref: { id: same.attempt }, item_id: 'q1', reason: 'unwitnessed-independence' }],
+      events: [item, item],
+    });
+    const state = await calibration(base, conceptId);
+    expect(state?.recentIndependentSuccess).not.toBe(true);
+    expect(state?.independentTransferSolved).not.toBe(true);
+  });
+}
+
+studioPgTest('MAN-584 新题版的新组合完整独立答对才确认迁移，撤权后不得沿用', async db => {
+  const base = await fixture(db);
+  const prior = await seedPaperAttempt(base, {
+    paperKey: 'old', attemptKey: 'before', questions: [await linkedQuestion(base)], display: ['q1'],
+    submittedAt: new Date(Date.parse(base.now) - 60_000).toISOString(), grant: true,
+  });
+  const question = await combination(base);
+  const { attempt } = await seedPaperAttempt(base, {
+    paperKey: 'new-paper', attemptKey: 'after', display: ['q1'], answer: '2', grant: true, questions: [question],
+  });
+  const inspect = () => calibration(base, attempt);
+  const result = await inspect();
+  expect(result).toMatchObject({ recentIndependentSuccess: true, independentTransferSolved: true });
+  expect(result?.basis.map(w => w.fact.ref.id)).toEqual(expect.arrayContaining([
+    attempt, prior.attempt, prior.paper, question.sourceQuestionRef.id, id('new-a'), id('new-b'), id('second'),
+  ]));
+  await mutateFactAccess(db, prior.attempt, { purpose: ['storage'], bumpEpoch: true });
+  expect((await inspect())?.independentTransferSolved).not.toBe(true);
+});
 
 studioPgTest('MAN-631 校准复核新旧概念的上游授权并保留实际读取模式', async db => {
   const base = await fixture(db);
@@ -90,6 +153,24 @@ studioPgTest('MAN-631 仅有受助作答时，校准保留确定概念的题目�
   expect(result?.basis.map(w => w.fact.ref.id)).not.toContain(id('unused'));
 });
 
+studioPgTest('MAN-616 工作区无槽概念按本人的独立作答复用图谱投影', async db => {
+  const base = await fixture(db);
+  const [capture] = await loadStudioTestModules('capture');
+  await using python = scopedPython();
+  const access = openWorkspaceAccess(db, base.activity, base.content, capture, base.plan, undefined, python);
+  expect((await access.flow(conceptId)).mastery.independentCount ?? 0).toBe(0);
+  const first = await base.firstAnswer('2');
+  await seedPaperAttempt(base, {
+    paperKey: 'second-paper', attemptKey: 'second', questions: [await linkedQuestion(base)],
+    display: ['q1'], answer: '1',
+  });
+  expect((await access.flow(conceptId)).mastery).toMatchObject({
+    beliefState: 'observed', independentCount: 2, evidenceCount: 2, retrievability: expect.any(Number),
+  });
+  await (await companionHolder(db))('pause', first, true);
+  expect((await access.flow(conceptId)).mastery.independentCount ?? 0).toBeLessThan(2);
+});
+
 studioPgTest('MAN-631 无关提交跨过窗口，Agent、记录流与图谱仍以同一原卷独立作答为证', async db => {
   const { host, workbook, firstAnswer, now, paper, question } = await fixture(db);
   const focusId = await firstAnswer();
@@ -120,16 +201,19 @@ studioPgTest('MAN-631 无关提交跨过窗口，Agent、记录流与图谱仍�
   let count = 1;
   for (const total of [255, 256, 257, 640]) {
     await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      const papers = [], attempts = [];
       while (count < total) {
         const key = String(count++).padStart(12, '0');
         const other = factId('00000000000000' + key);
-        if (count <= 257) await seedStudioFact(tx, tick, other, 'activity.workbookPaper', unrelated);
+        if (count <= 257) papers.push({ id: other, data: unrelated });
         const requestId = id('other-' + key);
-        await seedStudioFact(tx, tick, requestId, original.type, {
+        attempts.push({ id: requestId, data: {
           ...original.value as object, requestId, paper: unrelated,
           paperId: count <= 257 ? other : factId('00000000000000000000000001'),
-        });
+        } });
       }
+      if (papers.length) await seedStudioBatch(tx, tick, 'activity.workbookPaper', papers, [purpose]);
+      await seedStudioBatch(tx, tick, original.type, attempts, [purpose]);
     }));
     expect(await inspect()).toEqual(target);
   }
@@ -178,24 +262,75 @@ studioPgTest('MAN-631 同卷题位直绑及多条目标边只算一次，撤权�
   expect(await attempts()).toEqual([]);
 });
 
+function posttests(base: Exercise, retention: ReturnType<typeof openRetention>) {
+  const execute = async (slotKey: string) => {
+    const rows = await base.host.snapshot(tx => listWorkRows(tx, { slotKey }));
+    expect(rows).toHaveLength(1);
+    const { id: workId, generation } = rows[0]!;
+    await retention.execute({ learner: studioLearner, workId, generation }, false);
+  };
+  const submit = async (question: Awaited<ReturnType<typeof linkedQuestion>>, answer: string, suffix = '') => {
+    const paper = id('sealed' + suffix);
+    await base.send('activity.saveWorkbookPaper', 'sealed' + suffix, {
+      id: paper, condition: closedPosttest, data: { ...base.paper, questions: [question] },
+    });
+    const { key } = await retention.freeze(paper, {
+      requestId: id('freeze' + suffix), itemId: question.id, priorAttemptIds: [],
+      through: new Date(Date.now() + 60_000).toISOString(),
+    });
+    await execute(key);
+    const issue = await retention.startPosttest(key, {});
+    return { key, issue, paper, ...await retention.submitPosttest(key, issue.id, { answer }) };
+  };
+  return { execute, submit };
+}
+
+studioPgTest('MAN-585 仅有跨周受控后测，次日校准按两次独立作答裁决', async db => {
+  const base = await fixture(db);
+  await using python = scopedPython();
+  const { submit } = posttests(base, openRetention(db, base.activity, undefined, python));
+  const day = 86_400_000, start = Date.now();
+  const ids = [];
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    for (const [offset, answer] of [[0, '2'], [7, '1']] as const) {
+      vi.setSystemTime(start + offset * day);
+      const prompt = offset ? '解 2x+1=5' : base.question.prompt;
+      const { source, item } = await sourcedQuestion(base, 'source-' + offset, prompt);
+      await linkSource(base.send, source, 'link-' + offset);
+      const { attemptId, issue, paper } = await submit(item, answer, '-' + offset);
+      ids.push(attemptId, issue.id, paper, source.id);
+    }
+    vi.setSystemTime(start + 8 * day);
+    const inspect = () => calibration(base, conceptId, Date.now());
+    const result = await inspect();
+    expect(result?.targetConceptState).toBe('fragile');
+    expect(result?.basis.map(w => w.fact.ref.id)).toEqual(expect.arrayContaining(ids));
+    await mutateFactAccess(db, ids[5]!, { purpose: ['storage'], bumpEpoch: true });
+    expect((await inspect())?.targetConceptState).toBeUndefined();
+  } finally { vi.useRealTimers(); }
+});
+
 studioPgTest('MAN-631 受控后测按已发放的冻结来源归属，失去凭据只影响对应概念', async db => {
   const ctx = await fixture(db);
-  const { activity, host, send, paper, createConcept, workbook, submit, savePaper } = ctx;
-  const question = await linkedQuestion(ctx);
-  const sealed = id('sealed');
-  await send('activity.saveWorkbookPaper', 'sealed', {
-    id: sealed, condition: closedPosttest, data: { ...paper, questions: [question] },
-  });
+  const { activity, host, createConcept } = ctx;
   await using python = scopedPython();
   const retention = openRetention(db, activity, undefined, python);
-  const { key } = await retention.freeze(sealed, {
-    requestId: id('freeze'), itemId: question.id, priorAttemptIds: [],
-    through: new Date(Date.now() + 60_000).toISOString(),
+  const { execute, submit } = posttests(ctx, retention);
+  const { key, issue, attemptId, reconciliation } = await submit(await linkedQuestion(ctx), '2');
+  await execute(reconciliation.key);
+  const when = Date.now() + 7 * 86_400_000;
+  const schedule = (token: string, offset = 0) => retention.scheduleFollowup(reconciliation.key, {
+    requestId: id(token), scheduledAt: new Date(when + offset).toISOString(),
   });
-  const [work] = await host.snapshot(tx => listWorkRows(tx, { slotKey: key }));
-  await retention.execute({ learner: studioLearner, workId: work!.id, generation: work!.generation }, false);
-  const issue = await retention.startPosttest(key, {});
-  const { attemptId } = await retention.submitPosttest(key, issue.id, { answer: '2' });
+  const [a, b] = await Promise.all([schedule('a'), schedule('b')]);
+  expect([a.state, b, await schedule('a')]).toEqual(['pending', a, a]);
+  await expect(schedule('b', 1000)).rejects.toMatchObject({ status: 409 });
+  expect((await retention.listPosttests(key)).items.map(i => i.state)).toEqual(['submitted', 'preparing']);
+  await execute(a.key);
+  for (let i = 1; i <= 24; i++) await schedule('later' + i, i * 60_000);
+  const { items } = await retention.listPosttests();
+  expect([items.length, items[0]]).toMatchObject([24, { forecastKey: a.key, state: 'scheduled' }]);
   const other = id('other');
   await createConcept('other', other, '另一概念');
   await seedPaperAttempt(ctx, {
@@ -207,6 +342,7 @@ studioPgTest('MAN-631 受控后测按已发放的冻结来源归属，失去凭�
   expect(before.attempts.map(a => a.submission.id)).toContain(attemptId);
   expect(before.incompleteConceptIds.size).toBe(0);
   await mutateFactAccess(db, issue.id, { purpose: ['storage'], bumpEpoch: true });
+  expect((await retention.listPosttests()).items.some(i => i.sourceReconciliationKey)).toBe(false);
   const after = await inspect();
   expect(after.incompleteConceptIds).toEqual(new Set([conceptId]));
   expect(after.attempts.map(a => a.conceptId)).toEqual([other]);

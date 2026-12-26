@@ -47,7 +47,7 @@ async function defineLearningRetrieval(tx: DbQuery) {
   await tx.query(`CREATE INDEX IF NOT EXISTS retrieval_material_origin_idx ON fact_revs(learner_id,(data->>'materialId'))
     WHERE rev=1 AND data->>'materialId' IS NOT NULL`);
   await tx.query(`CREATE OR REPLACE FUNCTION retrieval_source_refs(who text, owner_id text, fact_kind text, payload jsonb)
-    RETURNS TABLE(id text, rev text, epoch text) LANGUAGE sql STABLE AS $paired$
+    RETURNS TABLE(id text, rev text, epoch text) LANGUAGE sql STABLE ROWS 4 AS $paired$
     SELECT * FROM retrieval_source_refs(fact_kind,payload)
     UNION
     SELECT COALESCE(payload->>'intakeId',payload->>'intakeDocumentId'),NULL,NULL
@@ -90,16 +90,25 @@ async function defineLearningProjector(tx: DbQuery) {
         FROM retrieval_source_refs(who,target,subject.type,subject.data) ref
         UNION ALL
         SELECT ref.id,ref.rev,ref.epoch,up.path||up.id,f.type FROM upstream up
-        JOIN facts f ON f.learner_id=who AND f.id=up.id
-        JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-        CROSS JOIN LATERAL retrieval_source_refs(who,f.id,f.type,r.data) ref
+        -- Each hop follows a single current revision by primary key. Keep the recursive
+        -- estimate from turning each hop into a scan of all revisions of the learner.
+        CROSS JOIN LATERAL (
+          SELECT fact.id, fact.type, rev.data FROM facts fact
+          JOIN fact_revs rev ON (rev.learner_id,rev.fact_id,rev.rev)=(fact.learner_id,fact.id,fact.current_rev)
+          WHERE fact.learner_id=who AND fact.id=up.id LIMIT 1
+        ) f
+        CROSS JOIN LATERAL retrieval_source_refs(who,f.id,f.type,f.data) ref
         WHERE NOT up.id=ANY(up.path) AND cardinality(up.path)<9
           AND NOT (ref.id=up.path[cardinality(up.path)] AND (f.type,up.parent_type) IN (
             ('activity.textMaterial','activity.intakeDocument'),('activity.intakeDocument','activity.textMaterial')))
       ), bounded AS (SELECT * FROM upstream LIMIT 65)
       SELECT COALESCE(array_agg(DISTINCT up.id),'{}'),max(f.changed_tick) INTO dependencies,upstream_tick
-      FROM bounded up LEFT JOIN facts f ON f.learner_id=who AND f.id=up.id
-      LEFT JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+      FROM bounded up LEFT JOIN LATERAL (
+        SELECT * FROM facts WHERE learner_id=who AND id=up.id LIMIT 1
+      ) f ON true
+      LEFT JOIN LATERAL (
+        SELECT * FROM fact_revs WHERE (learner_id,fact_id,rev)=(f.learner_id,f.id,f.current_rev) LIMIT 1
+      ) r ON true
       HAVING count(*)<=64 AND NOT COALESCE(bool_or(
         f.id IS NULL OR r.rev IS NULL OR f.retracted_rev IS NOT NULL OR r.kind<>'value'
         OR NOT f.purpose&&ARRAY['teaching','all'] OR NOT r.purpose&&ARRAY['teaching','all']
@@ -128,6 +137,66 @@ async function defineLearningProjector(tx: DbQuery) {
         retrieval_terms(terms),terms,concepts,dependencies,labels,terms,dependencies,greatest(subject.changed_tick,upstream_tick))
       ON CONFLICT (learner_id,fact_id) DO NOTHING;
     END $learning$`);
+}
+
+// The access projection covers retrieval_source_refs(kind,data). The learning overload
+// additionally follows block references and the paired intake/material in both directions.
+async function defineLearningDependents(tx: DbQuery) {
+  await tx.query(`CREATE OR REPLACE FUNCTION learning_block_sources(payload jsonb)
+    RETURNS text[] LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $sources$
+    SELECT ARRAY(
+      SELECT COALESCE(payload->>'intakeId',payload->>'intakeDocumentId')
+      UNION SELECT ref->>'id' FROM jsonb_path_query(payload,'$.blocks[*].body.source.fact') ref
+      UNION SELECT ref->>'id' FROM jsonb_path_query(payload,'$.blocks[*].body.target.fact') ref
+    )
+  $sources$`);
+  const extra = "data ?| ARRAY['blocks','intakeId','intakeDocumentId']";
+  await tx.query(`CREATE INDEX IF NOT EXISTS retrieval_learning_block_sources_idx
+    ON fact_revs USING gin(learning_block_sources(data)) WHERE ${extra}`);
+  await tx.query(`CREATE OR REPLACE FUNCTION learning_retrieval_dependents(who text, root_id text)
+    RETURNS TABLE(id text) LANGUAGE sql STABLE ROWS 8 AS $walk$
+    WITH RECURSIVE
+    -- These two types are not in the access projection. Restrict to their current
+    -- revisions before extracting links and share that small set across the walk.
+    transient AS MATERIALIZED (
+      SELECT f.id, f.type, r.rev, r.data FROM facts f
+      JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+      WHERE f.learner_id=who AND f.type IN ('activity.interactiveCheck','activity.calcArtifact')
+        AND f.retracted_rev IS NULL AND f.purpose&&ARRAY['teaching','all']
+    ), transient_links AS MATERIALIZED (
+      SELECT t.id, t.rev::text AS ver, ref.id AS source_id FROM transient t
+      CROSS JOIN LATERAL retrieval_source_refs(t.type,t.data) ref
+    ), touched(key, depth) AS (
+      SELECT root_id, 0
+      UNION
+      SELECT child.id, up.depth+1 FROM touched up
+      CROSS JOIN LATERAL (
+        SELECT d.output_key AS id, d.output_version AS ver
+        FROM dependency d
+        WHERE d.learner_id=who AND d.input_kind='fact' AND d.input_key=up.key
+          AND d.build_id=(SELECT shadow_build FROM learners WHERE id=who)
+          AND d.role='access' AND d.output_kind='fact'
+        UNION ALL
+        SELECT r.fact_id, r.rev::text FROM fact_revs r
+        WHERE r.learner_id=who AND r.${extra} AND learning_block_sources(r.data) @> ARRAY[up.key]
+        UNION ALL
+        SELECT r.data->>'materialId', NULL FROM fact_revs r
+        JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id)
+        WHERE r.learner_id=who AND r.fact_id=up.key AND r.rev=1 AND f.type='activity.intakeDocument'
+        UNION ALL
+        SELECT t.id, t.ver FROM transient_links t WHERE t.source_id=up.key
+      ) link
+      -- Probe the unique current row after resolving each link. Before ANALYZE a reversed
+      -- join can re-extract every block source once per unrelated child.
+      CROSS JOIN LATERAL (
+        SELECT f.id FROM facts f WHERE f.learner_id=who AND f.id=link.id AND f.retracted_rev IS NULL
+          AND (link.ver IS NULL OR f.current_rev::text=link.ver)
+          AND f.purpose&&ARRAY['teaching','all'] LIMIT 1
+      ) child
+      WHERE up.depth<8 AND child.id<>root_id
+    )
+    SELECT DISTINCT key FROM touched WHERE depth>0
+  $walk$`);
 }
 
 // v24 already clears both the root and every index row containing its id in basis_ids.
@@ -164,8 +233,9 @@ async function defineLearningRefresh(tx: DbQuery) {
       IF NOT NEW.purpose&&ARRAY['teaching','all'] THEN RETURN NULL; END IF;
       PERFORM rebuild_retrieval_fact(who,target,revision);
       IF refill THEN
-        -- Revoked rows have already disappeared, so re-check unindexed records on regrant.
-        PERFORM rebuild_retrieval_fact(who,f.id,f.current_rev) FROM facts f
+        -- Regrant only wakes current downstream candidates. The projector reopens every witness.
+        PERFORM rebuild_retrieval_fact(who,f.id,f.current_rev)
+        FROM learning_retrieval_dependents(who,target) wake JOIN facts f ON f.id=wake.id AND f.learner_id=who
         JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(who,f.id,f.current_rev)
         WHERE f.learner_id=who AND f.id<>target AND f.retracted_rev IS NULL AND f.purpose&&ARRAY['teaching','all']
           AND ${learningKind('f.type', 'r.data')}
@@ -192,6 +262,7 @@ export async function ensureLearningRetrieval(db: Db) {
     // for both fresh and upgraded databases. PostgreSQL restores the caller's jit setting on return.
     await tx.query('ALTER FUNCTION rebuild_retrieval_fact(text, text) SET jit = off');
     await defineLearningProjector(tx);
+    await defineLearningDependents(tx);
     await defineLearningRefresh(tx);
     await ensureRetrievalFeedback(tx);
     await tx.query(`SELECT rebuild_retrieval_fact(f.learner_id,f.id,f.current_rev) FROM facts f

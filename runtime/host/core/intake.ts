@@ -10,7 +10,7 @@ import {
 import type { CrossModuleWrites } from '@mangekyo/kernel/host-api';
 import {
   classifyKernelError, commandId, createSettledDerivation, factId, isFactUnavailable, isKernelErrorKind, isRecord, LifecycleError,
-  listLiveFactRows, listWorkRows, parseManifest, readLearnerClock, requestWork,
+  listLiveFactRows, listWorkRows, parseManifest, readLearnerClock, readRecordedCommand, requestWork,
   type CommandHooks, type CommandId, type Db, type DbTransaction, type FactId, type Json, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { cardsWithCapturedGrades } from '@mangekyo/module-activity/views/captured-paper-grade-view';
@@ -45,7 +45,7 @@ import { linkReceiptConcept, projectReceipt, proposeBoardLink } from './capture-
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { recordSilentCompletion, silentFactRef } from './silent-action-effects.ts';
 import type { IntakePaperIngestor } from './context.ts';
-import { alignIntakeConcepts } from './intake-concepts.ts';
+import { alignIntakeConcepts, IntakeConceptConflict, prepareIntakeReference } from './intake-concepts.ts';
 import { sendHttpJson } from './http-kit.ts';
 import {
   clientRequest, loadedDeriver, parseRequest, RequestError, stableId, studioHost,
@@ -166,6 +166,7 @@ function parseBankConfirmRequest(materialId: string, value: Record<string, unkno
 }
 
 export function classifyConfirmIntakeError(error: unknown) {
+  if (error instanceof IntakeConceptConflict) return error;
   const { kind } = classifyKernelError(error);
   if (isFactUnavailable(error)) return new RequestError(404, '找不到这份拍卷材料。', 'not_found');
   if (error instanceof IntakeQuestionConfirmConflict) return new RequestError(409, error.message, 'confirm_conflict');
@@ -370,6 +371,10 @@ export function openIntake(
         const localPhoto = requested === 'local' && original.mediaType.startsWith('image/');
         const extraction: IntakeExtraction = purposePreset === 'learning' && localPhoto
           ? { ...result, ...localBoardArtifact(title, result.text) } : result;
+        const savedAt = new Date().toISOString();
+        const event = prepared.examReturnedAt;
+        const examReturnedAt = event === undefined ? savedAt
+          : Number.isFinite(Date.parse(event)) && new Date(event).toISOString() === event && event <= savedAt ? event : null;
         await saveWith(async (tx, tick) => {
           await install();
           installed = true;
@@ -385,8 +390,8 @@ export function openIntake(
           deletionWatermark,
           input: {
             materialId, intakeId, title, original, purposePreset, extraction,
-            ...(prepared.examReturn && { examReturn: true }),
-            savedAt: new Date().toISOString(),
+            ...(prepared.examReturn && { examReturn: true, examReturnedAt }),
+            savedAt,
             ...(originals ? { originals } : {}),
             ...(learnerNote === undefined ? {} : { learnerNote }),
             ...(blindDrop ? { blindDrop } : {}),
@@ -457,7 +462,7 @@ export function openIntake(
       return { metadata, stored: metadata.original, bytes: await objects.read(id, metadata.original) };
     },
     originalPage: async (materialId: string, page: number) => {
-      const facts = await factsFor(materialId);
+      const facts = await readFacts(materialId);
       const entry = intakeDocumentPages(intakeDocument(facts.document.value)).find(item => item.page === page);
       if (!entry) throw new RequestError(404, '找不到该页原件。');
       return { original: entry, bytes: await objects.readPage(facts.id, page, entry) };
@@ -546,6 +551,9 @@ export function openIntake(
       const parsed = parseRequest(() => parseBankConfirmRequest(materialId, value), '拍卷题目确认无效。');
       const id = commandId(stableId('intake-question-confirmation', clientRequest(value.requestId)));
       return host.lockedTx(async tx => {
+        if (!await readRecordedCommand(tx, id)) {
+          await prepareIntakeReference(tx, parsed, id, host.boundHandler(runtime.modules, hooks, tx, runtime));
+        }
         const { data, matches: conceptMatches } = await alignIntakeConcepts(tx, parsed, id);
         const confirm = host.boundHandler(runtime.modules, hooks, tx, {
           ...runtime, bindCommandRead: (_tx, _request, base) => ({ ...base, conceptMatches }),
@@ -741,9 +749,10 @@ export async function handleIntakeRequest(
       sendHttpJson(response, action.status, result);
     } catch (error) {
       const { status, body } = formatIntakeErrorResponse(error, action.fallback, {
+        includeCode: error instanceof IntakeConceptConflict,
         syntaxMessage: error instanceof SyntaxError ? error.message : undefined,
       });
-      sendHttpJson(response, status, body);
+      sendHttpJson(response, status, error instanceof IntakeConceptConflict ? { ...body, conflicts: error.conflicts } : body);
     }
     return true;
   };

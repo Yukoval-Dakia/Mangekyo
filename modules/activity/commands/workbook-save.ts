@@ -1,31 +1,19 @@
-import { defineCommand, factId, isJson, stableId, type FactSnapshot } from '@mangekyo/kernel';
+import { defineCommand, factId, isJson, stableId } from '@mangekyo/kernel';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { readIntakeWorkbookDiagram } from '@mangekyo/module-capture/views/intake-question-cards';
 import { openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
-import { assetType, questionAsset, questionPrompt } from '@mangekyo/module-content/views/asset-contract';
 import { storagePurpose, textMaterial } from '../views/library-values.ts';
 import { closedPosttest, retentionPaper, retentionPaperType } from '../views/retention-posttest.ts';
 import { arithmeticPracticePaper, arithmeticPracticePaperId, practiceCustodyId } from '../views/sealed-practice.ts';
 import { practiceCustody, practiceCustodyType, sealedPracticePurpose } from '../views/practice-custody-values.ts';
-import { isPositiveRevision, tryOr } from '../views/validation.ts';
+import { isPositiveRevision } from '../views/validation.ts';
 import { creation, object } from '../views/study-values.ts';
 import { freezeWorkbookBank } from '../views/workbook-bank.ts';
 import {
-  saveWorkbookPaperCommand, workbookPaper, workbookPaperType, WorkbookSourceMismatch, type WorkbookQuestion,
+  saveWorkbookPaperCommand, workbookPaper, workbookPaperType, WorkbookSourceMismatch,
 } from '../views/workbook-values.ts';
-import { workspaceEntry, workspaceEntryType } from '../views/workspace-entry-values.ts';
+import { matchesSourceQuestion } from '../views/workbook-source-question.ts';
 import { workbookPurposes } from './workbook/purposes.ts';
-
-function matchesSourceQuestion(source: FactSnapshot, question: Exclude<WorkbookQuestion, { kind: 'bank' }>): boolean {
-  if (source.type === assetType) return tryOr(() => questionPrompt(questionAsset(source.value)).trim()) === question.prompt.trim();
-  if (source.type !== workspaceEntryType) throw new WorkbookSourceMismatch('来源题目引用类型无效。');
-  const entry = workspaceEntry(source.value);
-  if (entry.kind !== 'question' || entry.body !== question.prompt) return false;
-  const answer = typeof entry.answer === 'string' ? entry.answer.trim() : '';
-  if (question.kind === 'numeric') return answer !== '' && Number(answer) === question.answer;
-  if (question.kind === 'exact') return question.answers.length === 1 && question.answers[0] === answer;
-  return typeof entry.rubric === 'string' && entry.rubric.trim() === question.rubric;
-}
 
 export default defineCommand({
   type: saveWorkbookPaperCommand, destructive: false,
@@ -89,9 +77,17 @@ export default defineCommand({
         throw new WorkbookSourceMismatch('原卷题图来源已变更，请重新核对。');
       }
       const ref = question.sourceQuestionRef;
+      if (question.intakeBasis && (!ref || !expectedIntakeRev ||
+          !question.intakeBasis.some(w => w.id === data.materialId) ||
+          !question.intakeBasis.some(w => w.type === intakeFactType && w.rev === expectedIntakeRev &&
+            w.id === stableId('intake-document', data.materialId!)))) {
+        throw new WorkbookSourceMismatch('拍卷题须按当前原件核对后发放。');
+      }
       if (!ref) continue;
       const source = await ctx.read.fact(factId(ref.id), { mode: 'pinned', rev: ref.rev });
-      if (!matchesSourceQuestion(source, question)) throw new WorkbookSourceMismatch('引用的来源题目与冻结题项不一致。');
+      if (!matchesSourceQuestion(source, question)) {
+        throw new WorkbookSourceMismatch('题面或判分依据无法与来源题版核对。请核对原题，或移除题源后另存独立副本。');
+      }
     }
     return [{
       kind: 'create', id, factType: sealed ? retentionPaperType : workbookPaperType, data,

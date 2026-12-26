@@ -28,7 +28,7 @@ const assistantJson = (content: unknown, usage = { prompt_tokens: 20, completion
 studioPgTest('MAN-675 巡航隔离仅存储、暂缓和撤回的依据，跳过轮零写入', async db => {
   const host = studioHost(db), id = (key: string) => stableId('man675-cruise', key);
   const visible = id('visible'), held = id('held'), hidden = id('hidden'), gone = id('gone');
-  const concept = id('concept'), name = id('name');
+  const concept = id('concept'), name = id('name'), teaching = id('teaching'), dependent = id('dependent');
   const page = id('page'), title = '私密教材标题', watch = id('watch'), dismissed = id('dismissed');
   const inquiry = (key: string, subject: string) => ({
     dedupKey: key, kind: 'free_exploration', subjectIds: [subject], rationale: key,
@@ -37,12 +37,16 @@ studioPgTest('MAN-675 巡航隔离仅存储、暂缓和撤回的依据，跳过�
   const now = Date.now(), pending = id('pending');
   await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
     await seedStudioFact(tx, tick, visible, 'content.asset', { kind: 'concept', title: '可见' }, [...GRANT]);
+    await seedStudioFact(tx, tick, teaching, 'content.asset', { kind: 'concept' }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, dependent, 'content.asset', {
+      kind: 'concept', basis: [{ type: 'content.asset', id: teaching, rev: 1, epoch: '0' }],
+    }, [...GRANT]);
     await seedStudioFact(tx, tick, concept, 'content.asset', { kind: 'concept', title: '仅存储' }, [...STORE]);
-    await seedStudioFact(tx, tick, name, 'companion.knowledgeName', {}, [...GRANT]);
+    await seedStudioFact(tx, tick, name, 'content.knowledgeName', {}, [...GRANT]);
     await seedStudioFact(tx, tick, id('edge'), 'content.knowledgeEdge', {
       from: { sourceUse: { id: visible } }, to: { sourceUse: { id: concept } },
     }, [...STORE]);
-    await seedStudioFact(tx, tick, gone, 'companion.knowledgeName', {}, [...GRANT]);
+    await seedStudioFact(tx, tick, gone, 'content.knowledgeName', {}, [...GRANT]);
     await seedStudioFact(tx, tick, page, 'content.textbookPage', { title, text: 'x'.repeat(66000) }, [...STORE]);
     const source = id('source');
     await seedStudioFact(tx, tick, source, 'activity.organizerNote', {}, [...GRANT]);
@@ -57,7 +61,7 @@ studioPgTest('MAN-675 巡航隔离仅存储、暂缓和撤回的依据，跳过�
     for (const key of [held, watch, pending, dismissed, name]) {
       await seedStudioFact(tx, tick, id('hold' + key), 'companion.memoryHold', { target: key, held: true }, [...STORE]);
     }
-    for (const key of [held, hidden, gone, page]) {
+    for (const key of [held, hidden, gone, page, teaching, dependent]) {
       await seedStudioFact(
         tx, tick, id('todo' + key), inquiryBacklogEntryType, inquiry('todo-' + key, key), [...GRANT],
       );
@@ -124,7 +128,8 @@ studioPgTest('MAN-675 巡航隔离仅存储、暂缓和撤回的依据，跳过�
       subjectIds: [visible], kind: 'revive_orphaned_knowledge', suggestedSmallBudget: 0.12,
     }]);
     expect(effects).toHaveLength(1);
-    for (const key of [held, hidden, gone, page, title, pending, watch, dismissed, concept, name]) {
+    const denied = [held, hidden, gone, page, title, pending, watch, dismissed, concept, name, teaching, dependent];
+    for (const key of denied) {
       expect(sent + JSON.stringify([created, effects])).not.toContain(key);
     }
   } finally {

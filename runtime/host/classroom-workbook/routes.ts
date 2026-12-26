@@ -1,7 +1,7 @@
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import {
   createCommandReadContext, factId, isFactUnavailable,
-  snapshotFactReaders,
+  listFactIds, readable, snapshotFactReaders,
   type CanonicalEvidenceSliceV1, type CommandHooks, type Db, type DurableJobManager, type ExternalSourceCheck,
   type FactId, type FactSnapshot, type ModelCompetitionOutputV1, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
@@ -16,8 +16,12 @@ import {
   buildNodePracticeInput, collectRedPenQuestionIds, mapQuickPaperDraft, type NodePracticeQuestion,
 } from '@mangekyo/module-activity/views/node-practice-candidates';
 import { workbookAttachmentFileLimit } from '@mangekyo/module-activity/views/workbook-attachments';
-import { hasUnverifiedBankQuestions } from '@mangekyo/module-activity/views/workbook-bank';
-import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
+import { hasUnverifiedBankQuestions, readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
+import { withWorkbookWorkspaceBasis } from '@mangekyo/module-activity/views/workbook-context-read';
+import { readableCorrectionItems } from '@mangekyo/module-activity/views/workbook-correction';
+import { isWorkbookUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
+import { catchUnavailable } from '@mangekyo/module-activity/views/validation';
+import { workbookAttempt, workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { workspaceEntry } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
 import {
@@ -25,9 +29,10 @@ import {
 } from '@mangekyo/module-companion/views/fault-pattern';
 import { misconceptionWitnesses, readMisconceptions } from '../knowledge/misconceptions.ts';
 import {
-  applyAssetQuestionSolutions, parseAsset, questionContractHints, questionPrompt, resolveQuestionSharedMaterials,
+  applyAssetQuestionSolutions, AssetBasisError, parseAsset, questionContractHints, questionPrompt, resolveQuestionSharedMaterials,
   type QuestionSolutionFields,
 } from '@mangekyo/module-content/views/asset-contract';
+import { openKnowledgeEntity } from '@mangekyo/module-content/views/knowledge-entity';
 import { readAuthorizedKnowledgeGraph, type QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { compact } from '@mangekyo/module-content/views/parse';
 import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
@@ -43,10 +48,12 @@ import {
 import {
   captureBlindDrop, createExternalSourceReader, createStudioCommandHooks, endpointFactId,
   intakeIdFor,
-  openStudioEndpointHost, readBody, readJsonBody, RequestError, runAbortable,
-  sendJson, studioHost, submittedWatermark,
+  readBody, readJsonBody, RequestError, runAbortable,
+  sendJson, studioHost, submittedWatermark, verifyExternalSourceFact,
   type openIntake, type RoutePack, type StudioRouteKit,
 } from '../core/index.ts';
+import { listMemoryHolds } from '../core/memory-holds.ts';
+import { trySync } from '../core/read-support.ts';
 import { readIntakeUpload } from '../core/intake-http.ts';
 import { inspectQuestion, loadExposedQuestionIds, questionBankSnapshot } from '../knowledge/iqdb.ts';
 import { readIntakeDiagramPng } from '../knowledge/routes.ts';
@@ -60,7 +67,7 @@ import { registerPdfRoundtripRoutes } from './pdf-roundtrip.ts';
 import { actOnArtifact, readCalcArtifactById } from './presentation-store.ts';
 import type { openPracticeAdmission } from './sealed-practice.ts';
 import {
-  openFact, openUnconfirmedHost, parseUlid, scanTypedFacts, sendPrivateBinary,
+  openFact, openUnconfirmedHost, parseUlid, sendPrivateBinary,
   type FactReader,
 } from './shared.ts';
 import type { openTakeaway } from './takeaway.ts';
@@ -84,7 +91,10 @@ const emptyPacingResult: ExamPacingResultLike = {
   strategy: { kind: 'unknown', reason: 'insufficient-comparable-attempts' },
 };
 
-export async function runExamPacingHostReview<T extends { readonly slice: CanonicalEvidenceSliceV1 }>(deps: {
+export async function runExamPacingHostReview<T extends {
+  readonly slice: CanonicalEvidenceSliceV1; historyComplete?: boolean;
+  readonly checked?: readonly { attemptId: string; attemptRev: number; formalComplete?: boolean }[];
+}>(deps: {
   readonly gather: () => Promise<T>;
   readonly verify: (gathered: T) => Promise<boolean>;
   readonly derive?: ExamPacingDeriver;
@@ -108,7 +118,12 @@ export async function runExamPacingHostReview<T extends { readonly slice: Canoni
       result = emptyPacingResult;
     }
   }
-  return projectExamPacingReview(result);
+  const projected = projectExamPacingReview(result, gathered.historyComplete === false ? [] : gathered.slice.events);
+  // @2 可以只有题级正式分。把已重新核实的过程限定到同一作答版本，不借另一场的 ready。
+  const formalProcesses = (result.within_attempt ?? []).flatMap(({ attempt_ref: ref, process }) =>
+    process.kind === 'observed' && gathered.checked?.some(item =>
+      item.formalComplete && item.attemptId === ref.id && item.attemptRev === ref.rev) ? [ref] : []);
+  return formalProcesses.length ? { ...projected, formalProcesses } : projected;
 }
 
 function examPacingRoutePack(
@@ -134,7 +149,8 @@ function examPacingRoutePack(
       const paperId = endpointFactId(rawPaper, '试卷标识', 'paperId');
       const opening = url.searchParams.get('view') === 'opening';
       const result = opening ? undefined : await review(paperId);
-      const activeReminder = await host.readGuarded((tx, check) => readPacingReminder(tx, pacingRead(tx, check), paperId, true));
+      const activeReminder = await host.readGuarded((tx, check) =>
+        readPacingReminder(tx, pacingRead(tx, check), paperId, true, url.searchParams.get('timeZone')));
       if (!result) return { activeReminder: activeReminder ?? null };
       return activeReminder ? { ...result, activeReminder } : result;
     });
@@ -157,18 +173,28 @@ const faultBacktraces = (attemptId: string, data: unknown): FaultBacktraceMistak
   });
 };
 
-export async function loadFaultPatternsForLearner(db: Db, conceptId?: string) {
-  return openStudioEndpointHost(db).snapshot(async tx => {
-    const read = snapshotFactReaders(tx)(storagePurpose, () => true);
+export async function loadFaultPatternsForLearner(db: Db, conceptId?: string, patternsOnly = false) {
+  return openUnconfirmedHost(db).readGuarded(async (tx, check) => {
+    const held = await listMemoryHolds(tx);
+    const base = snapshotFactReaders(tx)(storagePurpose, fact => !held.has(fact.ref.id));
+    const read = createExternalSourceReader(tx, { purpose: storagePurpose, base, check, remoteOnly: true });
+    const sources = withWorkbookWorkspaceBasis(read);
     const crystals: FaultMistakeCrystalSource[] = [];
     const attributed = new Set<string>();
-    const { items } = await readMisconceptions(tx, () => true, conceptId ? [conceptId] : undefined);
+    const observed = new Map<string, ModelCompetitionOutputV1>();
+    const { items } = await readMisconceptions(tx, () => true, conceptId ? [conceptId] : undefined, {
+      held, check: async fact => Boolean(await readable(() => verifyExternalSourceFact(tx, fact, 'teaching', check, true))),
+    });
     for (const item of items) {
       const { value: crystal } = item;
-      const sources = misconceptionWitnesses(item);
+      if (crystal.competition && !observed.has(crystal.conceptId)) observed.set(crystal.conceptId, crystal.competition);
+      const witnesses = new Map<string, FactSnapshot>();
+      for (const source of misconceptionWitnesses(item)) {
+        if (!witnesses.has(source.ref.id)) witnesses.set(source.ref.id, source);
+      }
       const evidence = crystal.sourceRefs.flatMap(ref => {
-        const source = sources.find(s => s.ref.id === ref.id);
-        attributed.add(`${ref.id}:${ref.rev}:${ref.itemId}`);
+        const source = witnesses.get(ref.id);
+        if (!patternsOnly && !conceptId) attributed.add(`${ref.id}:${ref.rev}:${ref.itemId}`);
         return faultBacktraces(ref.id, source?.value).filter(row => row.itemId === ref.itemId);
       });
       crystals.push({
@@ -180,28 +206,49 @@ export async function loadFaultPatternsForLearner(db: Db, conceptId?: string) {
       });
     }
     const conceptTitles: Record<string, string> = {};
-    const competitions: Record<string, ModelCompetitionOutputV1> = {};
-    for (const id of new Set(crystals.map(crystal => crystal.conceptId))) {
-      const data = (await openFact(read, factId(id)))?.value as { title?: unknown; canonicalName?: unknown } | undefined;
-      const title = data?.title ?? data?.canonicalName;
+    const available = new Set<string>();
+    const competitions = Object.fromEntries(observed);
+    const ids = [...new Set(crystals.map(crystal => crystal.conceptId))];
+    const attempts = patternsOnly || conceptId ? [] : await listFactIds(tx, {
+      types: [workbookAttemptType], purpose: storagePurpose, order: 'created_desc', limit: 80,
+    });
+    await read.preloadFollowing([...ids.map(factId), ...attempts]);
+    for (const id of ids) {
+      const concept = await catchUnavailable(async () => {
+        const fact = await sources.fact(factId(id), { mode: 'following' });
+        if (fact.type === 'content.asset') await openKnowledgeEntity(read, fact.ref.id);
+        return fact;
+      }, error => isWorkbookUnavailable(error) || error instanceof AssetBasisError);
+      if (!concept) continue;
+      available.add(id);
+      const data = concept.value as { title?: unknown; canonicalName?: unknown };
+      const title = data.title ?? data.canonicalName;
       if (typeof title === 'string' && title.trim()) conceptTitles[id] = title;
-      const observed = items.find(m => m.value.conceptId === id && m.value.competition)?.value.competition;
-      if (observed) competitions[id] = observed;
     }
     const unattributed: FaultBacktraceMistakeSource[] = [];
-    if (!conceptId) {
-      for await (const snap of scanTypedFacts(tx, read, workbookAttemptType, {
-        purpose: storagePurpose,
-        order: 'created_desc',
-        limit: 80,
-      })) {
-        unattributed.push(
-          ...faultBacktraces(snap.ref.id, snap.value).filter(row => !attributed.has(`${snap.ref.id}:${snap.ref.rev}:${row.itemId}`)),
-        );
+    const pending = [];
+    for (const id of attempts) {
+      const snap = await openFact(read, id);
+      if (snap?.type !== workbookAttemptType) continue;
+      const errors = faultBacktraces(id, snap.value).filter(row => !attributed.has(`${id}:${snap.ref.rev}:${row.itemId}`));
+      const attempt = errors.length && trySync(() => workbookAttempt(snap.value));
+      if (attempt) pending.push({ attempt, errors });
+    }
+    await read.preloadFollowing(pending.map(({ attempt }) => factId(attempt.paperId)));
+    for (const { attempt, errors } of pending) {
+      const paper = await openFact(read, factId(attempt.paperId));
+      if (paper?.type !== workbookPaperType) continue;
+      const visible = await readableCorrectionItems(sources, attempt, new Set(errors.map(row => row.itemId)));
+      for (const row of errors) {
+        const q = attempt.paper.questions.find(question => question.id === row.itemId);
+        if (!q || !visible.includes(q.id) || q.conceptIds?.some(id => held.has(id))) continue;
+        const verify = () => readFrozenWorkbookBank(sources, { ...attempt.paper, questions: [q] }).then(() => true);
+        if (await catchUnavailable(verify, isWorkbookUnavailable)) unattributed.push(row);
       }
     }
+    const visible = crystals.filter(crystal => available.has(crystal.conceptId));
     return {
-      patterns: projectFaultPatterns({ mistakeCrystals: crystals, conceptTitles, competitions }),
+      patterns: projectFaultPatterns({ mistakeCrystals: visible, conceptTitles, competitions }),
       unattributed,
       quietMode: true as const,
     };
@@ -212,14 +259,14 @@ export const faultPatternRoutePack =
   (db: Db): RoutePack =>
   kit =>
     kit.get('/api/fault-patterns', (_params, url) =>
-      loadFaultPatternsForLearner(db, url.searchParams.get('conceptId')?.trim() || undefined),
+      loadFaultPatternsForLearner(db, url.searchParams.get('conceptId')?.trim() || undefined, url.searchParams.get('patternsOnly') === '1'),
     );
 
 async function loadQuickPaperGraph(tx: ReadTransaction, check: ExternalSourceCheck, nodeId: FactId) {
   const read = snapshotFactReaders(tx)('storage', () => true);
   const gated = createExternalSourceReader(tx, { purpose: 'storage', check, remoteOnly: true, base: read });
   const access = createKnowledgeGraphAccess(tx, gated, 'storage', check, read.preloadFollowing);
-  const graph = await readAuthorizedKnowledgeGraph(tx, access);
+  const graph = await readAuthorizedKnowledgeGraph(tx, { ...access, practiceOnly: true });
   if (!graph.nodes.some(node => node.id === nodeId)) throw new RequestError(404, '找不到这个知识点。');
   const prereqs = graph.edges.flatMap(edge => edge.kind === 'prereq_of' && edge.toId === nodeId ? [edge.fromId] : []);
   const scope = new Set([nodeId, ...prereqs]);
@@ -243,7 +290,8 @@ async function loadQuickPaperGraph(tx: ReadTransaction, check: ExternalSourceChe
   }
   const selected = verified.filter(link => eligible.has(link.questionId) && scope.has(link.conceptId))
     .map(link => ({ ...link, questionRev: snapshots.get(link.questionId)!.ref.rev }));
-  return { gated, snap, held, graph: { ...graph, questionConceptLinks: selected } };
+  await gated.preloadFollowing([...eligible]);
+  return { gated, snap, held, scope, graph: { ...graph, questionConceptLinks: selected } };
 }
 
 async function quickPaperContent(gated: FactReader, opened: FactSnapshot, materialIds: Set<FactId>) {
@@ -270,7 +318,8 @@ async function quickPaperContent(gated: FactReader, opened: FactSnapshot, materi
 }
 
 async function loadQuickPaperQuestions(
-  tx: ReadTransaction, gated: FactReader, links: readonly QuestionConceptLink[], allowUnverifiedPractice: boolean,
+  tx: ReadTransaction, gated: Awaited<ReturnType<typeof loadQuickPaperGraph>>['gated'],
+  links: readonly QuestionConceptLink[], allowUnverifiedPractice: boolean,
 ) {
   const questions: NodePracticeQuestion[] = [];
   const byQuestion = Map.groupBy(links, link => link.questionId);
@@ -295,7 +344,10 @@ async function loadQuickPaperQuestions(
     if (!content.solution) continue;
     solutions.set(opened.ref.id, content.solution);
   }
-  const intakes = await Promise.all([...materialIds].map(id => openFact(gated, intakeIdFor(id))));
+  const intakes = [];
+  const intakeIds = [...materialIds].map(id => intakeIdFor(id));
+  await gated.preloadFollowing(intakeIds);
+  for (const id of intakeIds) intakes.push(await openFact(gated, id));
   const redPenIds = await collectRedPenQuestionIds(intakes.map(doc => doc?.value));
   for (const [i, q] of questions.entries()) if (redPenIds.has(q.id)) questions[i] = { ...q, isRedPenError: true };
   return { questions, byQuestion, solutions, bankQuestionIds };
@@ -312,8 +364,8 @@ export async function issueGraphQuickPaperResponse(
   const request = nodePracticeRequest(input, nodeId);
   if ('error' in request) throw new RequestError(400, request.error);
   const { canonicalId, paperIds, count, durationMinutes } = request;
-  const prepared = await openStudioEndpointHost(db).readGuarded(async (tx, check) => {
-    const { gated, graph, snap, held } = await loadQuickPaperGraph(tx, check, nodeId);
+  const prepared = await openUnconfirmedHost(db).readGuarded(async (tx, check) => {
+    const { gated, graph, snap, held, scope } = await loadQuickPaperGraph(tx, check, nodeId);
     const links = graph.questionConceptLinks;
     const match = matchConceptLinks(gated, links, isFactUnavailable, tx);
     const replay = await readNodeQuickPaperReplay(paperIds, async ref => (await match(ref)).length > 0, id =>
@@ -333,11 +385,13 @@ export async function issueGraphQuickPaperResponse(
     if (replay?.body) return { kind: 'replay' as const, body: replay.body };
     const { questions, byQuestion, solutions, bankQuestionIds } =
       await loadQuickPaperQuestions(tx, gated, links, !workbook.verificationConfigured);
-    const evidence = await readConceptAttemptEvidence(tx, gated, links, isFactUnavailable, { purpose: 'storage' });
+    const evidence = await readConceptAttemptEvidence(tx, gated, links, isFactUnavailable, {
+      purpose: 'storage', concepts: scope, held,
+    });
     const attempts = visibleConceptEvidence(evidence.attempts, held);
     const mastery = projectBatchConceptMastery({
       asOf: new Date().toISOString(),
-      conceptIds: graph.nodes.map(i => i.id),
+      conceptIds: [...scope],
       attempts,
       forecasts: [],
       incompleteConceptIds: evidence.incompleteConceptIds,

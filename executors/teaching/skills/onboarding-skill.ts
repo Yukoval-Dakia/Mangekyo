@@ -129,16 +129,24 @@ function weekdays(value: unknown) {
   return [...new Set(days)].sort((a, b) => a - b);
 }
 
-function parseExams(value: unknown, fallbackSubjects: readonly string[] = []): OnboardingExam[] {
+export function onboardingSubjects(value: unknown) {
+  const subjects = [...new Set((Array.isArray(value) ? value : [])
+    .filter((title): title is string => typeof title === 'string').map(title => title.trim()).filter(Boolean))];
+  if (subjects.length > 6 || subjects.some(title => title.length > 60)) {
+    throw new Error('最多可选六门学科，每个名称不超过 60 字。');
+  }
+  return subjects;
+}
+
+function parseExams(value: unknown): OnboardingExam[] {
   return (Array.isArray(value) ? value : []).slice(0, 6).flatMap(row => {
     if (!isRecord(row) || typeof row.date !== 'string') return [];
     const iso = validIsoDate(row.date.trim());
     if (!iso) return [];
-    const subs = [...new Set(stringList(row.subjects, 6, 60))];
     return [{
       date: iso,
       title: cleanText(row.title, 60) || '阶段考试',
-      subjects: subs.length ? subs : [...fallbackSubjects],
+      subjects: onboardingSubjects(row.subjects),
     }];
   });
 }
@@ -152,7 +160,7 @@ export function parseOnboardingInput(raw: unknown, currentDate: string, timeZone
   const campaign = pickCampaign(qp?.campaign);
   const stage = cleanText(qp?.stage, 40);
   const teachingStyle = cleanText(qp?.teachingStyle, 80);
-  const subjects = [...new Set(stringList(qp?.subjects, 16, 60))].slice(0, 4);
+  const subjects = onboardingSubjects(qp?.subjects);
   const hasExams = Array.isArray(qp?.exams);
   const exams = hasExams ? parseExams(qp.exams) : [];
   const hasRestWeekdays = Array.isArray(qp?.restWeekdays);
@@ -191,6 +199,17 @@ function manualQuestions(disciplines: OnboardingPlan['disciplines'], concepts: O
   });
 }
 
+export function manualDisciplines(picked: readonly string[], stage = '当前阶段') {
+  return picked.map((title, i) => ({
+    key: `d${i}`,
+    title,
+    learningScope: `${stage}${title}主线内容`,
+    mastery: '独立完成基础到中档题并能自检错因',
+    assessment: ['摸底自测', '错因复盘'],
+    boundaries: ['暂不提前超纲扩展'],
+  }));
+}
+
 export function buildManualOnboardingPlan(input: OnboardingInput): OnboardingPlan {
   const subjects = input.quickPrefs?.subjects ?? [];
   const picked = subjects.length ? subjects : ['核心学科'];
@@ -199,14 +218,7 @@ export function buildManualOnboardingPlan(input: OnboardingInput): OnboardingPla
   const campaign = input.quickPrefs?.campaign ?? 'steady';
   const exams = input.quickPrefs?.exams ?? [];
   const restWeekdays = input.quickPrefs?.restWeekdays ?? [];
-  const disciplines = picked.map((title, i) => ({
-    key: `d${i}`,
-    title,
-    learningScope: `${stage}${title}主线内容`,
-    mastery: '独立完成基础到中档题并能自检错因',
-    assessment: ['摸底自测', '错因复盘'],
-    boundaries: ['暂不提前超纲扩展'],
-  }));
+  const disciplines = manualDisciplines(picked, stage);
   const concepts = disciplines.map(({ key, title }, i) => ({
     key: `c${i}`,
     subject: key,
@@ -292,7 +304,6 @@ function parseOnboardingPlan(raw: Record<string, unknown>, input: OnboardingInpu
   const fallback = buildManualOnboardingPlan(input);
   const parsedDisciplines = (Array.isArray(raw.disciplines) ? raw.disciplines : [])
     .filter(isRecord)
-    .slice(0, 6)
     .map((d, i) => ({
       key: cleanText(d.key, 40) || `d${i}`,
       title: cleanText(d.title, 60) || '学科',
@@ -303,6 +314,9 @@ function parseOnboardingPlan(raw: Record<string, unknown>, input: OnboardingInpu
       ...(typeof d.calculatorAllowed === 'boolean' ? { calculatorAllowed: d.calculatorAllowed } : {}),
     }))
     .filter(d => d.title);
+  if (onboardingSubjects(parsedDisciplines.map(d => d.title)).length !== parsedDisciplines.length) {
+    throw new Error('学习计划中的学科名称重复。');
+  }
   if (new Set(parsedDisciplines.map(d => d.key.toLowerCase())).size !== parsedDisciplines.length) {
     throw new Error('学习计划中的学科标识重复。');
   }
@@ -373,12 +387,7 @@ function parseOnboardingPlan(raw: Record<string, unknown>, input: OnboardingInpu
         conceptKeys: conceptKeys.filter(k => conceptSubjects.get(k) === discipline.key),
       }];
     });
-  const disciplineTitles = disciplines.map(d => d.title);
-  const rawExams = parseExams(raw.exams, disciplineTitles);
-  const confirmedExams = input.quickPrefs?.exams;
-  const exams = confirmedExams !== undefined
-    ? confirmedExams.map(e => ({ ...e, subjects: e.subjects.length ? e.subjects : disciplineTitles }))
-    : rawExams;
+  const exams = input.quickPrefs?.exams ?? parseExams(raw.exams);
   const restWeekdays = input.quickPrefs?.restWeekdays !== undefined
     ? input.quickPrefs.restWeekdays
     : weekdays(raw.restWeekdays);
@@ -400,12 +409,12 @@ function parseOnboardingPlan(raw: Record<string, unknown>, input: OnboardingInpu
 
 function sanitizeInterviewDraft(raw: unknown): OnboardingInterviewDraft | undefined {
   if (!isRecord(raw)) return undefined;
-  const subjects = [...new Set(stringList(raw.subjects, 16, 60))].slice(0, 4);
+  const subjects = onboardingSubjects(raw.subjects);
   const goalText = cleanText(raw.goalText, 200);
   if (!subjects.length || goalText.length < 2) return undefined;
   const campaign = pickCampaign(raw.campaign) ?? 'steady';
   const dailyMinutes = clampMins(raw.dailyMinutes) ?? 45;
-  const exams = parseExams(raw.exams, subjects);
+  const exams = parseExams(raw.exams);
   const restWeekdays = weekdays(raw.restWeekdays);
   const rawSummary = cleanText(raw.profileSummary, 4000);
   const profileSummary = rawSummary.length >= 2

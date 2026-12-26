@@ -57,11 +57,23 @@ async function checkManifest(
   if (manifest.learner !== tx.learner) return invalid('Manifest learner does not match transaction');
   const clock = await (readClock?.() ?? readManifestClock(tx));
   if (clock === undefined || BigInt(manifest.gatherTick) > BigInt(clock)) return invalid('Gather tick is ahead of the learner clock');
-  if (manifest.inputs.length > 1 && manifest.inputs.every(input => input.kind === 'fact')) {
-    return checkFactManifest(tx, manifest.inputs, manifest.gatherTick, purpose);
-  }
   let behind = false;
-  for (const input of manifest.inputs) {
+  // A follow-up turn adds slot witnesses to a long list of facts. Batch adjacent facts
+  // without moving any check across a slot or range, preserving the first failure.
+  for (let i = 0; i < manifest.inputs.length;) {
+    const input = manifest.inputs[i++]!;
+    if (input.kind === 'fact') {
+      const facts: FactInput[] = [input];
+      while (i < manifest.inputs.length) {
+        const next = manifest.inputs[i]!;
+        if (next.kind !== 'fact') break;
+        facts.push(next);
+        i++;
+      }
+      const verdict = await checkFactManifest(tx, facts, manifest.gatherTick, purpose);
+      if (verdict.kind === 'invalid') return verdict;
+      continue;
+    }
     const verdict = await checkInput(tx, input, manifest.gatherTick, purpose, visiting, readClock);
     if (verdict.kind === 'invalid') return verdict;
     behind ||= verdict.freshness === 'behind';
@@ -140,9 +152,9 @@ async function checkFactManifest(tx: ReadTransaction, inputs: readonly FactInput
 }
 
 async function checkInput(
-  tx: ReadTransaction, input: ManifestInput, at: Tick, purpose: string, visiting: ReadonlySet<string>, readClock: ReadClock,
+  tx: ReadTransaction, input: Exclude<ManifestInput, FactInput>, at: Tick, purpose: string,
+  visiting: ReadonlySet<string>, readClock: ReadClock,
 ): Promise<ManifestVerdict> {
-  if (input.kind === 'fact') return checkFactManifest(tx, [input], at, purpose);
   if (input.kind === 'slot') {
     const row = await checkDerivation(tx, input.derivationId, input.slotType, input.slotKey, at, purpose, visiting, readClock);
     if (!row) return invalid('Derivation input is invalid or denied');

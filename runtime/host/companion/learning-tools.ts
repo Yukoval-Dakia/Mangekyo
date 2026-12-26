@@ -12,7 +12,7 @@ import {
 import { learningPythonReadLabel, questionExposureReceiptVersion } from '@mangekyo/teaching/question-read-receipts';
 import { canonicalJsonString, parseManifest, revalidateManifest } from '@mangekyo/kernel';
 import {
-  commandId, factId, isFactUnavailable, readAvailable, readFactCollection, readLearnerClock, recordLocalRead,
+  commandId, factId, isFactUnavailable, listLiveFactRows, readAvailable, readFactCollection, readLearnerClock, recordLocalRead,
   snapshotFactReaders, type Db, type FactSnapshot, type Json, type JsonObject, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { factSubmittedAt } from '@mangekyo/module-activity/views/today-values';
@@ -39,7 +39,7 @@ import {
 } from '@mangekyo/module-plan/views/school-copilot';
 import { extractTodaySignalsFromC5 } from '@mangekyo/module-plan/views/today-c5-signals';
 import { isoDayAt } from '@mangekyo/module-plan/views/today-extras';
-import { DAY_MS } from '@mangekyo/module-plan/views/validation';
+import { DAY_MS, dayDistance } from '@mangekyo/module-plan/views/validation';
 import {
   enrichMountArgsWithCalcBindings, persistTurnCalcArtifacts, resolveSavePageWithCalcArtifacts,
 } from '../classroom-workbook/presentation-store.ts';
@@ -246,8 +246,30 @@ export function openLearningTools(options: {
         }
       }
       const { data, payload } = await build(tx);
+      const parsed = rule.schema.parse(data);
+      const date = parsed.kind === 'progress' ? parsed.change?.pauseDate : 'date' in parsed ? parsed.date : undefined;
+      const until = parsed.kind === 'storm' ? parsed.until : date;
+      if (date && until && dayDistance(date, until) > 2)
+        return toolFailure('invalid_args', '临时保护最多三天。', retry, 'until');
+      const days = date && until ? Array.from({ length: dayDistance(date, until) + 1 }, (_, i) =>
+        new Date(Date.parse(date) + i * DAY_MS).toISOString().slice(0, 10)) : [];
+      if (days.length && (await listLiveFactRows(tx, {
+        types: [planRuleType], purpose: 'storage', limit: 1,
+        jsonClauses: [{ field: 'kind', op: 'in', values: ['lock', 'exam'] }, { field: 'date', op: 'in', values: days }],
+      }, true)).length) {
+        if (!handle.propose) return toolFailure('access_revoked', '未能创建待确认安排。', retry);
+        const proposed = await handle.propose({
+          learner: studioLearner, actor: 'companion', id: cmdId, type: 'plan.saveRule', purpose: 'storage',
+          input: { id, expectedRev: null, data },
+        });
+        return { ok: true as const, data: {
+          status: 'proposed', autonomy: 'red', level: 3, ruleId: id, proposal_id: proposed.proposals[0] ?? cmdId,
+          confirmationRequired: true, ...(typeof payload.title === 'string' && { title: payload.title }),
+        } };
+      }
       const receipt = await host.runCommand(handle, {
-        id: cmdId, type: 'plan.recordSchoolRule', purpose: 'storage', input: { id, expectedRev: null, data },
+        id: cmdId, type: 'plan.recordSchoolRule', purpose: 'storage',
+        input: { id, expectedRev: null, data, learnerAuthorized: work.learnerAuthorized === true },
       });
       const written = receipt.wrote[0];
       if (receipt.state !== 'done' || written?.id !== id) throw new Error('校园安排未写入。');
@@ -262,7 +284,7 @@ export function openLearningTools(options: {
   }
 
   async function executeSchoolCopilot(
-    action: 'reconcile_schoolwork' | 'report_overload', work: Record<string, unknown>, step: number,
+    action: 'reconcile_schoolwork' | 'report_overload' | 'reschedule', work: Record<string, unknown>, step: number,
   ) {
     const retry = { tool: 'manage_activity', args: { action } };
     if (work.learnerAuthorized !== undefined && typeof work.learnerAuthorized !== 'boolean') {
@@ -283,6 +305,27 @@ export function openLearningTools(options: {
       fallbackDay = todaySettings(new URLSearchParams({ timeZone }), now).dayOf(now);
     } catch {
       return toolFailure('invalid_args', '时区格式无效，请传合法的 IANA 时区。', retry, 'timeZone');
+    }
+    if (action === 'reschedule') {
+      const localFields = ['appliesToLearner', 'learnerAuthorized', 'date', 'topic', 'previousTopic', 'timeZone', 'requestQuote'];
+      if (Object.keys(work).some(name => !localFields.includes(name)))
+        return toolFailure('invalid_args', '重排只接受休息日期和跳章，修改目标或锁定安排要单独确认。', retry);
+      if (work.appliesToLearner !== true)
+        return toolFailure('invalid_args', '需要本人明确的临时调整。', retry, 'appliesToLearner');
+      const from = trimmedText(work.previousTopic);
+      const topic = trimmedText(work.topic);
+      if (Boolean(from) !== Boolean(topic) || (work.date === undefined && !topic))
+        return toolFailure('invalid_args', '日期或跳章前后两个章节不完整。', retry, 'topic');
+      const data = tryOr(() => rule.schema.parse(topic ? {
+        kind: 'progress', stage: 'current', topic,
+        change: { from, day: fallbackDay, pauseDate: work.date },
+      } : { kind: 'rest', date: work.date }));
+      if (!data || (typeof work.date === 'string' && work.date < fallbackDay))
+        return toolFailure('invalid_args', '请核对调整日期和章节。', retry, 'date');
+      const title = [work.date && `${work.date} 休息`, from && `从「${from}」调至「${topic}」`].filter(Boolean).join('，');
+      return commitPlanRule('companion-reschedule', step, retry, work, requestQuote, async () => ({
+        data, payload: { title },
+      }));
     }
     if (action === 'reconcile_schoolwork') {
       let parsed: ReturnType<typeof parseHomeworkTriageInput>;
@@ -397,9 +440,12 @@ export function openLearningTools(options: {
   const executeActivity: LearningTools['execute'] = async (name, args, { step }) => {
     const { action, ...work } = args;
     if (!classroom && name === 'manage_activity' &&
-        (action === 'reconcile_schoolwork' || action === 'report_overload')) {
+        (action === 'reconcile_schoolwork' || action === 'report_overload' || action === 'reschedule')) {
       const res = await executeSchoolCopilot(action, work, step);
-      const tagged = res.ok ? { ...res, data: { ...res.data, action } } : res;
+      const tagged = res.ok ? { ...res, data: {
+          ...(action === 'report_overload' && { title: `${work.date} 至 ${work.until ?? work.date} 临时减量` }),
+          ...(action === 'reconcile_schoolwork' && { title: work.topic }), ...res.data, action,
+      } } : res;
       recordActionReceipt(`activity:${action}:${step}`, tagged, 'activity');
       return res;
     }
@@ -410,7 +456,10 @@ export function openLearningTools(options: {
         work,
         { turn, step, maySend, authorize, known: workspace.knows, track: options.track },
       );
-      recordActionReceipt(`activity:${action}:${step}`, res, 'activity');
+      const title = action === 'draft_exam' ? `${work.date} · ${trimmedText(work.title) || '考试'}`
+        : action === 'draft_lock' ? `${work.date} · 锁定指定任务` : undefined;
+      recordActionReceipt(`activity:${action}:${step}`, res.ok && title
+        ? { ok: true, data: { ...res.data, title } } : res, 'activity');
       return res;
     }
     // Old in-flight calls can still reach the same mounting path. New

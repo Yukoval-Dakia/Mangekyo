@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, apiFetch, formatLearnerError } from '../api';
+import { useLiveResource } from '../ui/useLiveResource';
 import { subscribeTakeawayChanges } from '../shared/takeaway-changes';
 import { seenKey, type Address, type Block, type Edit, type Page, type QuickEdit } from './contract.ts';
 import { useDogEars } from './useDogEars.ts';
 import { pulseRows } from './pulse-projection.ts';
 
-export type Draft = { base: number; seq: number; original: Block | null; edit: Edit };
+export type Draft = { conflictId?: string; base: number; seq: number; original: Block | null; edit: Edit };
 export type ReceiptDetail = { category: string; seq: number; base: number; rev?: number; block: string };
 type WirePage = Omit<Page, 'pulse'> & { kind: string; masteryPulse?: unknown };
 const EDIT_CATEGORIES: Record<QuickEdit['kind'], string> = {
@@ -30,9 +31,11 @@ function nextDraftSeq(pageId: string): number {
   return seq;
 }
 
-async function readPage({ id, rev }: Pick<Address, 'id' | 'rev'>): Promise<Page> {
+async function readPage({ id, rev }: Pick<Address, 'id' | 'rev'>, reentry = false): Promise<Page> {
+  const path = '/textbooks/' + encodeURIComponent(id) +
+    (rev !== undefined ? '?rev=' + encodeURIComponent(rev) : reentry ? '?reentry=1' : '');
   const { masteryPulse, ...page } = await api<WirePage>(
-    '/textbooks/' + encodeURIComponent(id) + (rev === undefined ? '' : '?rev=' + encodeURIComponent(rev)),
+    path,
     { cache: 'no-store' },
   );
   if (page.kind !== 'textbook') throw new Error('这是一份学习笔记，请从笔记入口打开。');
@@ -45,7 +48,7 @@ async function readPage({ id, rev }: Pick<Address, 'id' | 'rev'>): Promise<Page>
     pulse: {
       initial: pulseRows(page, masteryPulse),
       async read(signal: AbortSignal) {
-        const cur = await api<WirePage>('/textbooks/' + encodeURIComponent(id), { signal, cache: 'no-store' });
+        const cur = await api<WirePage>(path, { signal, cache: 'no-store' });
         return cur.kind === 'textbook' && cur.id === id && cur.rev === page.rev && cur.accessEpoch === page.accessEpoch
           ? pulseRows(cur, cur.masteryPulse) : new Map();
       },
@@ -53,7 +56,9 @@ async function readPage({ id, rev }: Pick<Address, 'id' | 'rev'>): Promise<Page>
   };
 }
 
-async function revisePage(request: { id: string; expectedRev: number; clientEditSeq: number; edits: [QuickEdit] }) {
+async function revisePage(request: {
+  id: string; expectedRev: number; clientEditSeq: number; edits: [QuickEdit]; conflictId?: string;
+}) {
   const { id, clientEditSeq } = request;
   const res = await apiFetch('/api/textbooks/' + encodeURIComponent(id), {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -62,7 +67,8 @@ async function revisePage(request: { id: string; expectedRev: number; clientEdit
   const result = await res.json();
   if (res.status === 409 && result.current &&
     (result.originalEdit?.clientEditSeq === undefined || result.originalEdit.clientEditSeq === clientEditSeq)) {
-    return { kind: 'conflict' as const, page: result.current as Page };
+    return { kind: 'conflict' as const, page: result.current as Page,
+      conflictId: typeof result.conflictId === 'string' ? result.conflictId : undefined };
   }
   if (!res.ok) throw new Error(result.error || '教材保存失败。');
   if (result.id !== id || result.clientEditSeq !== clientEditSeq || result.expectedRev !== request.expectedRev) {
@@ -92,11 +98,17 @@ export function useEditor(address: Address) {
   const ready = page !== null;
   const pinned = address.rev !== undefined;
   const { id, rev } = address;
+  const conflictPath = '/textbooks/' + encodeURIComponent(id) + '/conflicts';
+  const conflicts = useLiveResource<{ id: string; drafts: Draft[] }>({
+    path: conflictPath, enabled: !pinned && ready, requireFreshAccess: true,
+  });
+  const pendingDrafts = conflicts.data?.id === id && !draft ? conflicts.data.drafts : [];
+  const reentry = !pinned && Boolean(address.warmStart);
   const conceptRead = useRef(0);
   const refreshConcepts = async () => {
     if (!alive.current) return;
     const request = ++conceptRead.current;
-    const next = await readPage(rev === undefined ? { id } : { id, rev }).catch(() => null);
+    const next = await readPage(rev === undefined ? { id } : { id, rev }, reentry).catch(() => null);
     if (!alive.current || request !== conceptRead.current) return;
     if (!next || next.id !== id || next.rev !== page?.rev || next.accessEpoch !== page.accessEpoch) {
       say('暂时没能更新知识点，请稍后再看。');
@@ -105,8 +117,14 @@ export function useEditor(address: Address) {
     show(current => current?.rev === next.rev && current.accessEpoch === next.accessEpoch
       ? { ...current, linkedConcepts: next.linkedConcepts ?? [] } : current);
   };
+  async function refreshAfterReview() {
+    if (pinned || !page || active.current || lock.current) return;
+    const next = await readPage({ id }, reentry).catch(() => null);
+    if (!alive.current || active.current || lock.current || next?.id !== id) return;
+    show(current => current && current.rev < next.rev ? next : current);
+  }
   const dogEars = useDogEars(page, async () => {
-    const next = await readPage({ id }).catch(() => null);
+    const next = await readPage({ id }, reentry).catch(() => null);
     if (!next?.elastic || !next.dogEaredMap || next.id !== id || next.rev !== page?.rev || next.accessEpoch !== page.accessEpoch) {
       say('折角显示未更新，请重新打开教材。');
       return;
@@ -129,7 +147,7 @@ export function useEditor(address: Address) {
     show(null);
     void (async () => {
       try {
-        const result = await readPage(rev === undefined ? { id } : { id, rev });
+        const result = await readPage(rev === undefined ? { id } : { id, rev }, reentry);
         if (result.id !== id || (pinned && result.rev !== rev)) throw new Error('返回的教材版本不符');
         if (!current) return;
         syncDraft(pinned ? null : readDraft(id));
@@ -142,7 +160,7 @@ export function useEditor(address: Address) {
       }
     })();
     return () => { current = false; };
-  }, [id, rev, pinned, refresh]);
+  }, [id, rev, pinned, refresh, reentry]);
 
   useEffect(() => {
     if (pinned) return;
@@ -156,18 +174,18 @@ export function useEditor(address: Address) {
         }));
         return { ...current, elastic: { ...current.elastic, blocks } };
       });
-      void readPage({ id }).then(next => {
+      void readPage({ id }, reentry).then(next => {
         if (request !== version || !next.elastic) return;
         const elastic = next.elastic;
         show(current => current?.rev === next.rev && current.accessEpoch === next.accessEpoch ? { ...current, elastic } : current);
       }).catch(() => {});
     });
     return () => { version++; unsubscribe(); };
-  }, [id, pinned]);
+  }, [id, pinned, reentry]);
 
   const keep = (value: Draft | null) => {
     if (value) localStorage.setItem(draftKey(id), JSON.stringify(value));
-    else localStorage.removeItem(draftKey(id));
+    else if (readDraft(id)?.seq === active.current?.seq) localStorage.removeItem(draftKey(id));
     syncDraft(value);
   };
   const tryDraft = (fn: () => void, fallback: string) => {
@@ -175,18 +193,21 @@ export function useEditor(address: Address) {
   };
   const stage = (edit: Edit, original: Block | null) => tryDraft(() => {
     const old = active.current;
-    keep({ base: old?.base ?? page!.rev, seq: nextDraftSeq(id), original: old?.original ?? original, edit });
+    keep({ ...old, base: old?.base ?? page!.rev, seq: nextDraftSeq(id), original: old?.original ?? original, edit });
     say('草稿已存到本机');
   }, '暂时无法保存本机草稿。');
 
   async function commitRevision(opts: {
-    base: number; seq: number; edit: QuickEdit; conflictMsg: string; mismatchMsg: string; errorMsg: string;
+    base: number; seq: number; edit: QuickEdit; conflictId?: string; conflictMsg: string; mismatchMsg: string; errorMsg: string;
     onSaved: (nextPage: Page) => void;
   }): Promise<boolean> {
     lock.current = true;
     setBusy(true);
     try {
-      const receipt = await revisePage({ id, expectedRev: opts.base, clientEditSeq: opts.seq, edits: [opts.edit] });
+      const receipt = await revisePage({
+        id, expectedRev: opts.base, clientEditSeq: opts.seq, edits: [opts.edit],
+        ...(opts.conflictId && { conflictId: opts.conflictId }),
+      });
       if (!alive.current) return false;
       if (receipt.page.id !== id || receipt.page.rev <= opts.base) throw new Error(opts.mismatchMsg);
       if (opts.edit.kind === 'learner_reflection_pin') receiptFor(null);
@@ -196,9 +217,16 @@ export function useEditor(address: Address) {
       });
       show(receipt.page);
       if (receipt.kind === 'conflict') {
-        say(opts.conflictMsg);
+        const latest = active.current;
+        if (receipt.conflictId) conflicts.reload();
+        if (receipt.conflictId && latest?.seq === opts.seq) {
+          if (readDraft(id)?.seq === opts.seq) localStorage.removeItem(draftKey(id));
+          syncDraft({ ...latest, conflictId: receipt.conflictId });
+          say('冲突稿已仅供本人保存，请对照当前版。');
+        } else say(opts.conflictMsg);
         return false;
       }
+      if (opts.conflictId) conflicts.reload();
       opts.onSaved(receipt.page);
       return true;
     } catch (error) {
@@ -215,7 +243,7 @@ export function useEditor(address: Address) {
     const sent = active.current;
     if (!sent || lock.current || sent.base !== page?.rev || !ready || pinned) return;
     await commitRevision({
-      base: sent.base, seq: sent.seq, edit: sent.edit,
+      base: sent.base, seq: sent.seq, edit: sent.edit, ...(sent.conflictId && { conflictId: sent.conflictId }),
       conflictMsg: '草稿已保留，请对照当前版', mismatchMsg: '回执版本不符，保留本机草稿',
       errorMsg: '暂时无法保存修改，本机草稿已保留。',
       onSaved: nextPage => {
@@ -234,7 +262,7 @@ export function useEditor(address: Address) {
           setFocus(sent.edit.blockId);
         } else if (latest && latest.edit.kind !== 'move' && latest.edit.kind !== 'delete_block') {
           keep({
-            ...latest, base: nextPage.rev, original: nextPage.blocks.find(b => b.id === latest.edit.blockId) ?? null,
+            seq: latest.seq, base: nextPage.rev, original: nextPage.blocks.find(b => b.id === latest.edit.blockId) ?? null,
             edit: { kind: 'rewrite', blockId: latest.edit.blockId, body: latest.edit.body },
           });
         }
@@ -266,17 +294,32 @@ export function useEditor(address: Address) {
   }, [focus]);
   const edit = draft?.edit;
   const conflict = draft && page && page.rev !== draft.base;
-  const abandon = () => tryDraft(() => {
-    keep(null);
-    setFocus(edit?.blockId ?? '');
-    say('已放弃本机草稿');
-  }, '暂时无法放弃本机草稿。');
+  async function abandon() {
+    if (lock.current || !draft) return;
+    lock.current = true;
+    setBusy(true);
+    try {
+      if (draft.conflictId) {
+        const path = conflictPath + '/' + encodeURIComponent(draft.conflictId) + '/discard';
+        const result = await api<{ id: string; conflictId: string }>(path, { method: 'POST', body: {} });
+        if (result.id !== id || result.conflictId !== draft.conflictId) throw new Error('草稿回执不符。');
+        conflicts.reload();
+      }
+      if (!alive.current || active.current !== draft) return;
+      keep(null);
+      setFocus(edit?.blockId ?? '');
+      say('已采用当前版');
+    } catch (error) {
+      say(formatLearnerError(error, '暂时无法放弃草稿。'));
+    } finally { lock.current = false; setBusy(false); }
+  }
   const rebase = () => page && draft && edit && tryDraft(() => {
     keep({ ...draft, base: page.rev, seq: nextDraftSeq(id), original: page.blocks.find(b => b.id === edit.blockId) ?? null });
     say('已将本机草稿放到当前版，请核对后保存');
   }, '暂时无法对齐本机草稿。');
 
   return {
+    pendingDrafts, restore: syncDraft, conflicts, refreshAfterReview,
     page, dogEars, draft, edit, ready, busy, pinned, conflict, lastReceipt, notice, undo,
     save, quickCommit, stage, abandon, rebase, refreshConcepts, reread: () => retry(n => n + 1),
   };

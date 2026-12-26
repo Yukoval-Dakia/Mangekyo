@@ -1,6 +1,6 @@
 import type { KnowledgeEdgeKind, KnowledgeMotifBridge } from '@mangekyo/module-content/views/knowledge-edge';
 import { classifyMasteryState, MASTERY_CROSSING_PROBABILITY, toConceptMasteryStatus } from '@mangekyo/module-learner/views/mastery';
-import { DAY_MS, roundTo } from './validation.ts';
+import { DAY_MS, isValidIsoDay, localDay, roundTo } from './validation.ts';
 
 export type KnowledgeHubKind = 'concept' | 'archetype' | 'method';
 export type KnowledgeHubFilter = 'all' | KnowledgeHubKind;
@@ -80,16 +80,45 @@ export function projectKnowledgeGraphHubs<T extends { readonly entityKind?: Know
   return { nodes: filter === 'all' ? [...nodes] : nodes.filter(n => (n.entityKind ?? 'concept') === filter), counts };
 }
 
+/** 日期规则仅约定本地日，按该日结束预览，不推定开考时刻。 */
+export function decayTarget(asOf: string, timeZone: string, examDay?: string, manual?: string | null) {
+  const now = Date.parse(asOf);
+  const day = localDay(asOf, timeZone)!;
+  const source = manual ? 'manual' : examDay ? 'exam' : 'default';
+  const date = manual || examDay;
+  let ms = now + 14 * DAY_MS;
+  if (date && isValidIsoDay(date)) {
+    if (date < day) return;
+    const utc = Date.parse(date);
+    const formatter = new Intl.DateTimeFormat('sv-SE', { timeZone, dateStyle: 'short' });
+    let lo = utc - DAY_MS, hi = utc + 2 * DAY_MS;
+    while (hi - lo > 1) {
+      const mid = Math.floor((hi + lo) / 2);
+      if (formatter.format(mid) <= date) lo = mid;
+      else hi = mid;
+    }
+    if (formatter.format(lo) !== date) return;
+    ms = lo;
+  } else if (date) {
+    if (!manual || !/(?:Z|[+-]\d\d:\d\d)$/.test(date)) return;
+    ms = Date.parse(date);
+    if (!Number.isFinite(ms) || ms < now) return;
+  }
+  const targetDateIso = new Date(ms).toISOString();
+  return { source, targetDateIso, targetDay: localDay(targetDateIso, timeZone)! } as const;
+}
+
 /** Only a witnessed crossing answers the future threshold question. It does not determine a curve. */
 export function projectExamDayDecay(
   nodes: readonly ExamDecayNodeInput[], targetDateIso: string, asOfIso: string,
-  options?: { readonly calmShieldActive?: boolean },
+  options?: { readonly calmShieldActive?: boolean; readonly examTarget?: boolean },
 ): ExamDecayTimelineProjection {
   const asOfMs = parseIsoMs(asOfIso), targetMs = parseIsoMs(targetDateIso);
   const valid = asOfMs !== null && targetMs !== null && targetMs >= asOfMs;
   const hoursToTarget = valid ? roundTo((targetMs - asOfMs) / HOUR_MS, 2) : 0;
   const daysToTarget = roundTo(hoursToTarget / 24, 2);
-  const calmShieldActive = options?.calmShieldActive === true || (valid && targetMs - asOfMs <= 2 * DAY_MS);
+  const calmShieldActive = options?.calmShieldActive === true ||
+    (options?.examTarget !== false && valid && targetMs - asOfMs <= 2 * DAY_MS);
 
   const projectedNodes = nodes.map((node): ExamDecayNodeProjection => {
     const { id, title, entityKind = 'concept', retrievability: r } = node;
@@ -125,7 +154,7 @@ function summarizeNodeEvidence(node: MotifGraphNodeInput): string {
   if (node.evidenceSummary?.trim()) return node.evidenceSummary.trim();
   const parts = [
     (node.notesCount ?? 0) > 0 ? `${node.notesCount} 篇本人笔记` : '',
-    (node.independentCount ?? 0) > 0 ? `${node.independentCount} 次独立作答` : '',
+    (node.independentCount ?? 0) > 0 ? `可核验 ${node.independentCount} 次独立作答` : '',
   ].filter(Boolean);
   return parts.join(' · ') || '已确认本人理解记录';
 }

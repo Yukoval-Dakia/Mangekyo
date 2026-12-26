@@ -87,7 +87,7 @@ export function DraftPreviewCard({
                 <div className="ob-exam-meta">
                   <strong>{exam.title}</strong>
                   <span>{exam.date}</span>
-                  {exam.subjects.length > 0 && <span>{exam.subjects.join('、')}</span>}
+                  <span>{exam.subjects.join('、') || '范围待确认'}</span>
                 </div>
                 {countdown && (
                   <Chip tone={delta !== null && delta >= 0 && delta <= 14 ? 'amber' : 'info'}>{countdown}</Chip>
@@ -141,6 +141,8 @@ export function SetupSuccessCard({
         <Chip tone="info">{result.applied.conceptCount} 个核心概念</Chip>
         <Chip>{result.applied.questionCount} 道起步摸底题</Chip>
       </div>
+      {result.applied.subjects && <p>已建档：{result.applied.subjects.join('、')}</p>}
+      {!!result.applied.awaitingQuestions?.length && <p>已建档，暂未排题：{result.applied.awaitingQuestions.join('、')}</p>}
       {result.honestyNote && <p className="ob-draft-note">{result.honestyNote}</p>}
       <div className="ob-success-actions">
         <Button variant="filled" href={result.links.today} onNavigate={onNavigate} trailingIcon={<Icon name="arrow" />}>

@@ -388,9 +388,14 @@ export async function executeDreamingCycle(
     const [prior] = await listEffectRows(tx, {
       ownerId: DREAMING_OWNER, label: FACULTY_DREAMING_EFFECT_LABEL, stepKey: cycleKey, limit: 1,
     });
-    return prior?.state === 'done' && isRecord(prior.result)
-      ? { ...(prior.result as unknown as DreamingCycleResult), modelCalls: 0, replayed: true }
-      : undefined;
+    if (prior?.state !== 'done' || !isRecord(prior.result)) return;
+    const result = prior.result as unknown as DreamingCycleResult;
+    if (result.dedupKeys.length) {
+      const live = await ctx.listBacklog(tx, await listMemoryHolds(tx));
+      if (result.dedupKeys.some(key => !live.some(entry => entry.dedupKey === key)))
+        return { ...empty('cancelled', 'basis_revoked_or_stale'), replayed: true };
+    }
+    return { ...result, modelCalls: 0, replayed: true };
   };
   const settleNoop = (terminalState: 'zero_benefit' | 'explicit_noop', reason: string, modelCalls: number) =>
     host.lockedTx(async tx => {
@@ -511,8 +516,10 @@ export async function executeDreamingCycle(
           }
           eligible.push(c);
         }
+        const allowedFacts = new Map(facts);
+        for (const f of basis) facts.set(f.ref.id, f);
         if (facts.size) await recheckFactBasis(tx, PURPOSE, facts.values(), route.maySend);
-        return { facts, eligible };
+        return { facts, allowedFacts, eligible };
       });
       if (!gathered.eligible.length) throw requestError(409, '候选依据已撤权或不可用。', 'basis_stale');
       await verifyExternalFacts(gathered.facts.values(), route.maySend);
@@ -547,7 +554,7 @@ export async function executeDreamingCycle(
               modelCalls += 1;
               const sources = agentSources(gathered.facts.values());
               const evidenceRead = createBoundedEvidenceReadTool({
-                db: ctx.db, purpose: PURPOSE, allowedFacts: gathered.facts, maySend: route.maySend, authorize,
+                db: ctx.db, purpose: PURPOSE, allowedFacts: gathered.allowedFacts, maySend: route.maySend, authorize,
               });
               const completed = await schedule_agent_job.execute(ctx.db, {
                 skillId: dreamingAdvisorSkill.id, sources, signal,
@@ -673,9 +680,7 @@ export async function executeDreamingCycle(
   if (chosen.terminalState === 'explicit_noop') return settleNoop('explicit_noop', chosen.reason, modelCalls);
 
   const verifiedSubjectIds = new Set(chosen.proposals.flatMap(p => p.subjectIds));
-  const selectedFacts = [...verifiedSubjectIds]
-    .map(id => routed.facts.get(factId(id)))
-    .filter((f): f is FactSnapshot => f !== undefined);
+  const selectedFacts = [...routed.facts.values()];
   try {
     await verifyExternalFacts(selectedFacts, routed.maySend);
   } catch {

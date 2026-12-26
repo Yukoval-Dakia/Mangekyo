@@ -14,7 +14,10 @@ export type PocketCheatSheetData = {
   readonly title: string; readonly generatedDate: string; readonly goalText: string | null; readonly totalItems: number;
   readonly panels: readonly [PocketCheatSheetPanel, PocketCheatSheetPanel, PocketCheatSheetPanel];
 };
-export type ExamTaperPocketTopics = { readonly pocketTopics?: readonly string[] };
+export type ExamTaperPocketTopics = {
+  readonly pocketTopics?: readonly string[];
+  readonly pocketConceptIds?: readonly (string | null)[];
+};
 export type PocketCardMark = { readonly code: string; readonly topic: string; readonly mark: 'checked' | 'flagged' };
 export type PocketCardReconcileResult = {
   readonly stabilizedTopics: readonly { readonly code: string; readonly topic: string }[];
@@ -129,6 +132,53 @@ function takeawayEchoes(words: PocketCheatSheetInput['ownWordsByConcept']) {
   };
 }
 
+type ReviewPoint = OfflineReviewTopic & { readonly sourceFactId?: string };
+
+// Keep the planner's concept binding. A paper label alone cannot identify a concept.
+function examPoints(input: CommuteAudioInput): ReviewPoint[] {
+  const exam = input.examTaperTopics;
+  const topics = exam?.pocketTopics?.slice(0, 3) ?? [];
+  if (!topics.length) return [];
+  const seen = new Set<string>();
+  const specific: ReviewPoint[] = [];
+  for (const [i, title] of topics.entries()) {
+    const id = exam?.pocketConceptIds?.[i];
+    if (!id) continue;
+    const crystal = input.mistakeCrystals?.find(c => c.conceptId === id && c.rule.trim() && !seen.has(textKey(c.rule)));
+    const own = input.ownWordsByConcept?.[id]?.trim();
+    if (crystal) {
+      specific.push({ id, title, summary: crystal.rule, sourceFactId: crystal.factId });
+      seen.add(textKey(crystal.rule));
+    } else if (own && !seen.has(textKey(own))) {
+      specific.push({ id, title, tag: '自留口诀' });
+      seen.add(textKey(own));
+    }
+  }
+  if (specific.length) return specific;
+  return [{ id: (topics.length === 1 && exam?.pocketConceptIds?.[0]) || 'taper-pocket-1',
+    title: uniqueTrimmed(topics).join('、'), summary: '回想一个熟悉的例子，看看哪些前提不能省略。' }];
+}
+
+function reviewPoints(input: CommuteAudioInput): ReviewPoint[] {
+  const points: ReviewPoint[] = [];
+  const grouped = new Map<string, number>();
+  for (const t of input.reviewTopics ?? []) {
+    if (!t.title.trim()) continue;
+    const summary = t.summary?.trim();
+    const key = summary ? textKey(summary) : t.tag ?? '';
+    const index = input.ownWordsByConcept?.[t.id] ? undefined : grouped.get(key);
+    if (index !== undefined) {
+      const first = points[index]!;
+      points[index] = { ...first, title: uniqueTrimmed([first.title, t.title]).join('、') };
+    } else {
+      if (points.length === 3) break;
+      if (!input.ownWordsByConcept?.[t.id]) grouped.set(key, points.length);
+      points.push(t);
+    }
+  }
+  return points;
+}
+
 export function buildPocketCheatSheetData(input: PocketCheatSheetInput): PocketCheatSheetData {
   type RawItem = Omit<PocketCheatSheetItem, 'code'> & { conceptId?: string | undefined };
   const dedupe = (items: readonly RawItem[], byDetail = false) => {
@@ -143,22 +193,24 @@ export function buildPocketCheatSheetData(input: PocketCheatSheetInput): PocketC
       return true;
     });
   };
-  const p1Raw = dedupe(distinctMistakeCrystals(input.mistakeCrystals).map(c => ({
+  const exam = examPoints(input);
+  const p1Raw = dedupe(distinctMistakeCrystals(input.mistakeCrystals)
+    .filter(c => !exam.some(t => t.sourceFactId && t.sourceFactId === c.factId)).map(c => ({
     id: c.factId, conceptId: c.conceptId, title: c.conceptTitle?.trim().slice(0, 48) ?? '',
     detail: c.rule.trim().slice(0, 140), tag: '错因结晶',
   })), true).slice(0, 3).map((item, i) => ({
     ...item, id: item.id || `crystal-${i + 1}`, title: item.title || `错因 #${i + 1}`,
   }));
-  const p2Raw = dedupe((input.reviewTopics ?? []).filter(c => c.title.trim()).map(c => ({
+  const p2Raw = dedupe(reviewPoints(input).map(c => ({
     id: c.id, conceptId: c.id, title: c.title.trim().slice(0, 48), tag: c.tag ?? '学习回看',
     detail: (c.summary?.trim() || (c.tag === '已稳要点' ? '回想一个熟悉的例子，按自己的节奏看一眼就好。'
       : c.tag === '自留口诀' ? '这是你给自己留的提醒。'
       : c.tag === '薄弱概念' ? '留意定义的适用条件和容易混淆的边界。'
       : '按自己的节奏回看这一条要点即可。')).slice(0, 140),
   }))).slice(0, 3);
-  const pocketRaw: RawItem[] = uniqueTrimmed(input.examTaperTopics?.pocketTopics).map((topic, i) => ({
-    id: `taper-pocket-${i + 1}`, title: topic.slice(0, 48),
-    detail: `想一想「${topic}」里容易忽略的地方，回忆一个熟悉的检查方法就好。`.slice(0, 140), tag: '考前防雷',
+  const pocketRaw: RawItem[] = exam.map(t => ({
+    id: t.sourceFactId ?? t.id, conceptId: t.id, title: t.title.slice(0, 48),
+    detail: (t.summary ?? '回想一下自己留下的口诀。').slice(0, 140), tag: '考前防雷',
   }));
   const p3Raw = dedupe([
     ...pocketRaw,
@@ -180,7 +232,10 @@ export function buildPocketCheatSheetData(input: PocketCheatSheetInput): PocketC
       }
       return { ...item, code: `PK-${String(++seq).padStart(2, '0')}` };
     });
-  const [p1, p2, p3] = [stamp(p1Raw), stamp(p2Raw), stamp(p3Raw)];
+  const reserved = new Set(exam.map(t => t.id));
+  const other = (items: RawItem[]) => items.map(item =>
+    item.conceptId && reserved.has(item.conceptId) ? { ...item, conceptId: undefined } : item);
+  const [p1, p2, p3] = [stamp(other(p1Raw)), stamp(other(p2Raw)), stamp(p3Raw)];
   return {
     title: '一页三折口袋急救卡',
     generatedDate: input.day,
@@ -349,24 +404,13 @@ const makeSegment = (
 export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudioBriefing {
   const echoFor = takeawayEchoes(input.ownWordsByConcept);
   const goalPhrase = input.goalText ? `围绕你当前的目标「${spokenPhrase(input.goalText)}」` : '顺着你最近的学习节奏';
-  const pocket = uniqueTrimmed(input.examTaperTopics?.pocketTopics).slice(0, 3);
-  const crystals = distinctMistakeCrystals(input.mistakeCrystals).slice(0, Math.min(3, 4 - pocket.length));
-  const taperTopics = pocket.map((title, i) => ({
-    id: `taper-pocket-${i + 1}`, title, summary: '想一想容易忽略的地方，回忆一个熟悉的检查方法就好',
-    checkpoint: '把题目里的条件逐条对上，少一条就先别套用结论',
-  }));
-  const reviewTopics = (input.reviewTopics ?? []).map(topic => ({
-    ...topic,
-    checkpoint: spokenPoint(topic.summary ?? '') || '先对照定义，题目给的条件满足每一条前提，才能用这个结论',
-  }));
-  // Preserve the card's order and the original concept binding when a topic appears in both lists.
-  const priority = taperTopics.map(t => reviewTopics.find(c => c.title.trim() === t.title) ?? t);
-  const mergedTopics = [...priority, ...reviewTopics]
-    .filter((t, i, arr) => arr.findIndex(x => x.title.trim() === t.title.trim()) === i);
+  const pocket = examPoints(input);
+  const crystals = pocket.length ? [] : distinctMistakeCrystals(input.mistakeCrystals).slice(0, 3);
+  const mergedTopics = pocket.length ? pocket : reviewPoints(input).filter(t => !crystals.some(c => c.conceptId === t.id));
   const seed = [
     input.day, input.goalText ?? '',
     crystals.map(c => c.factId || c.rule).join(','),
-    mergedTopics.map(t => t.id).join(','),
+    mergedTopics.map(t => [t.id, t.sourceFactId, t.title, t.summary].join(':')).join(','),
   ].join('|');
   const episode = episodePrefix(input.day, seed);
   const walkthroughs: CommuteAudioSegment[] = [];
@@ -375,16 +419,14 @@ export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudi
     const rule = spokenPhrase(c.rule);
     const point = spokenPoint(rule);
     const concept = spokenPoint(c.conceptTitle ?? '');
-    const [context] = point.split(/[，,：:]|(?<=.)先|漏|别忘|需要/u, 1);
-    const focus = concept || context?.trim() || point;
-    const topic = focus ? `说到「${focus}」` : `想想最近第 ${idx + 1} 个易错点`;
+    const topic = concept ? `说到「${concept}」` : `想想最近第 ${idx + 1} 个易错点`;
     const title = concept ? `错因串讲 · ${concept}` : `错因串讲 ${idx + 1}`;
-    const lead = concept ? `说到「${concept}」，要留意这一步` : '最近你在这一类题里反复踩过一个细小转折';
+    const lead = concept ? `说到「${concept}」，要留意这一步` : '回看这条提醒';
     walkthroughs.push(makeSegment(
       `${episode}:seg-crystal-${idx + 1}`, 'crystal_walkthrough', title,
-      `第 ${idx + 1} 段，错因提醒与思路串讲。${lead}：${rule}。` +
-        '在路上不用背完整推导，只要记住一个画面：下次读题看到这个触发条件，先停半秒把前提写稳，再往下迈第一步，就能把最容易白丢的那几分稳稳拿回来。',
+      `第 ${idx + 1} 段，${lead}。${rule}。`,
       {
+        ...(c.conceptId && { conceptId: c.conceptId }),
         ...(c.factId ? { sourceFactId: c.factId } : {}),
         retrievalCue: retrievalCue(
           `${topic}，哪一步最容易漏掉`, point || '先把题目给的条件和结论需要的前提逐一对上', echoFor(c.conceptId),
@@ -395,14 +437,17 @@ export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudi
   for (const [idx, t] of mergedTopics.slice(0, Math.max(0, 4 - walkthroughs.length)).entries()) {
     const cleanTitle = spokenPhrase(t.title);
     const topic = spokenPoint(t.title) || '这个知识点';
-    const summary = spokenPhrase(t.summary ?? '') || '先回想它最核心的前提条件，再想想一个最容易混淆的边界例子';
+    const echo = echoFor(t.id);
+    const summary = spokenPhrase(t.summary ?? '') || (echo ? '想一想自己上次留的口诀'
+      : t.tag === '已稳要点' ? '回忆一个熟悉的例子' : '任选一点，想想它成立需要哪些前提');
     walkthroughs.push(makeSegment(
       `${episode}:seg-topic-${idx + 1}`, 'crystal_walkthrough',
       `${'tag' in t && t.tag ? t.tag : '思路串讲'} · ${cleanTitle.slice(0, 18)}`,
-      `下一段，轻温习「${cleanTitle}」。${summary}。不用强迫自己默背所有公式，只要在脑海里把它的因果顺序顺一遍：条件怎么进、结论怎么出、哪一步最容易漏条件，就算完成一次很漂亮的通勤预热。`,
+      `回看「${cleanTitle}」。${summary}。`,
       {
         conceptId: t.id,
-        retrievalCue: retrievalCue(`用到「${topic}」时，先要确认什么`, t.checkpoint, 'tag' in t ? echoFor(t.id) : ''),
+        ...(t.sourceFactId && { sourceFactId: t.sourceFactId }),
+        retrievalCue: retrievalCue(`说到「${topic}」，你想提醒自己什么`, spokenPoint(summary), echo),
       },
     ));
   }
@@ -424,12 +469,12 @@ export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudi
       `${greeting}今天只听不考，不用急着抢答，也不用打开屏幕。接下来大约 ${mins} 分钟，我们${goalPhrase}，轻松串一遍最值得留心的几个转折点。听到哪里觉得有启发，按一下耳机切歌键或者点一下记一下这里，回桌前再展开看就行。`),
     ...walkthroughs,
     makeSegment(`${episode}:seg-closing`, 'closing', '温和收尾',
-      `好啦，今天的 ${mins} 分钟通勤串讲就到这里。刚才记下来的标记已经安静躺在你的整理夹里，路上放空一会儿，到了教室或书桌前按自己的节奏慢慢开始就行。`),
+      `今天约 ${mins} 分钟的通勤串讲就到这里。如果有保存成功的书签，可以回整理夹查看。路上休息一会儿吧。`),
   ];
   let minutes = Math.max(2, Math.round(roughSec / 60));
   let segments = compose(minutes);
   for (let pass = 0; pass < 3; pass++) {
-    const settled = Math.max(2, Math.round(segments.reduce((s, seg) => s + seg.estimatedSec, 0) / 60));
+    const settled = Math.max(1, Math.round(segments.reduce((s, seg) => s + seg.estimatedSec, 0) / 60));
     if (settled === minutes) break;
     minutes = settled;
     segments = compose(minutes);
@@ -440,7 +485,7 @@ export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudi
     totalChars: segments.reduce((s, seg) => s + seg.spokenText.length, 0),
     segments,
     mediaSession: {
-      title: walkthroughs.length ? `${minutes} 分钟通勤串讲 · ${input.day}` : `安静休息 · ${input.day}`, artist: 'Mangekyō 私人教研团',
+      title: walkthroughs.length ? `约 ${minutes} 分钟通勤串讲 · ${input.day}` : `安静休息 · ${input.day}`, artist: 'Mangekyō 私人教研团',
       album: '只听不考 · 通勤简报', bookmarkActionLabel: '记一下这里',
     },
   };

@@ -1,4 +1,4 @@
-import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
+import { knowledgeEdgeType, parseKnowledgeEdge, verifyKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import { forecastType, readAnyRetentionMethod, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
 import * as k from '@mangekyo/kernel/host-api';
 import { workbookReadFailure } from '../core/activity-requests.ts';
@@ -8,7 +8,7 @@ import * as nm from '@mangekyo/module-activity/views/near-miss-scan';
 import * as bt from '@mangekyo/module-activity/views/workbook-backtrace-values';
 import { memoWorkbookRead } from '@mangekyo/module-activity/views/workbook-context-read';
 import {
-  workbookAttempt, workbookPaper, workbookPaperType, type WorkbookSourceQuestionRef,
+  workbookAttempt, workbookAttemptType, type WorkbookSourceQuestionRef,
 } from '@mangekyo/module-activity/views/workbook-values';
 import { backtrace } from '@mangekyo/module-plan/views/retention-backtrace';
 import { projectBacktraceFaultDrips } from '@mangekyo/module-plan/views/backtrace-drip';
@@ -16,6 +16,7 @@ import { projectTransferBridge, type TransferBridgeTraceTarget } from '@mangekyo
 import * as hc from '../core/index.ts';
 import { inspectQuestion, loadExposedQuestionIds, type IssueBank } from '../knowledge/iqdb.ts';
 import { scopedKnowledgeEdges } from '../knowledge/source-read.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import {
   openRetentionTarget,
   posttestAttemptFor,
@@ -217,8 +218,13 @@ function visibleBacktraceEntries<T extends { evidence: { attemptId: string; item
   return index < 5 ? entries.slice(0, 5) : [...entries.slice(0, 4), entries[index]!];
 }
 
+const edgeSources = (fact: k.FactSnapshot) => fact.type === knowledgeEdgeType
+  ? hc.trySync(() => parseKnowledgeEdge(fact.value).sourceUses) ?? [] : [];
+
 export function w3RoutePack(db: k.Db, issueBank: IssueBank): hc.RoutePack {
   const host = hc.openStudioEndpointHost(db);
+  const hasAttempt = async (tx: k.ReadTransaction, paperId: k.FactId, purpose: string) =>
+    (await k.listFactIds(tx, { types: [workbookAttemptType], purpose, jsonField: ['paperId', paperId], limit: 1 })).length > 0;
   const nearMissOwner = hc.stableId('studio-near-miss-verify');
   return kit => {
     kit.get('/api/papers/:ulid/items/:item/backtrace', ([rawPaper, rawItem], url) =>
@@ -226,30 +232,41 @@ export function w3RoutePack(db: k.Db, issueBank: IssueBank): hc.RoutePack {
         const paperId = hc.endpointFactId(rawPaper, '试卷标识', 'paperId');
         const rawAttempt = url.searchParams.get('attemptId');
         const excludeAttemptId = rawAttempt === null ? undefined : hc.endpointFactId(rawAttempt, '排除作答标识', 'attemptId');
-        const read = hc.createExternalSourceReader(tx, { purpose: 'storage', check, remoteOnly: true });
-        const conceptIds = new Set<string>();
-        const questionIds = new Set<string>();
-        const paperSnap = await k.readAvailable(() => read.fact(paperId, { mode: 'following' }));
-        if (paperSnap?.type === workbookPaperType) {
-          const parsed = hc.trySync(() => workbookPaper(paperSnap.value));
-          const q = parsed?.questions.find(item => item.id === rawItem);
-          for (const cid of q?.conceptIds ?? []) conceptIds.add(cid);
-          if (q?.sourceQuestionRef) questionIds.add(q.sourceQuestionRef.id);
-          const relItem = parsed?.assessmentRelease?.items.find(item => item.itemId === rawItem);
-          for (const c of relItem?.criteria ?? []) {
-            for (const link of c.kcLinks ?? []) conceptIds.add(link.kcId);
-          }
+        const held = await listMemoryHolds(tx);
+        const base = k.snapshotFactReaders(tx)('storage', fact => !held.has(fact.ref.id));
+        const read = hc.createExternalSourceReader(tx, { purpose: 'storage', check, remoteOnly: true, base });
+        const target = await nm.readPaperItem(read, paperId, rawItem!).catch(workbookReadFailure);
+        const { question: opened, paper } = target;
+        const practice = await isPracticeWorkbook(tx, paperId);
+        if (practice) return {
+          target: opened.sourceQuestionRef ? { questionId: opened.sourceQuestionRef.id } : {},
+          similarMistakes: [], independentSuccesses: [], excludedRevokedCount: 0,
+        };
+        // Inline concepts become a target only for an actual reviewed submission.
+        if (!opened.sourceQuestionRef && !paper.materialId && !await hasAttempt(tx, paperId, 'storage')) {
+          return {
+            target: { paperId, itemId: rawItem!, ...(excludeAttemptId && { excludeAttemptId }) },
+            similarMistakes: [], independentSuccesses: [], excludedRevokedCount: 0,
+          };
+        }
+        const conceptIds = new Set<string>(opened.conceptIds?.filter(id => !held.has(id)));
+        const questionIds = opened.sourceQuestionRef ? [opened.sourceQuestionRef.id] : [];
+        const relItem = paper.assessmentRelease?.items.find(item => item.itemId === rawItem);
+        for (const c of relItem?.criteria ?? []) {
+          for (const link of c.kcLinks ?? []) if (!held.has(link.kcId)) conceptIds.add(link.kcId);
         }
         const { snap, snapshots } = await hc.loadFlowDirectorySnapshot(tx, {
           purpose: 'storage',
+          excludedIds: held, questionLinkHolds: held,
           directory: {
-            backtrace: { paperId, conceptIds: [...conceptIds], questionIds: [...questionIds] },
+            backtrace: { paperId, conceptIds: [...conceptIds], questionIds },
           },
           includeDerivations: ['activity.workbookRubricAssessment', 'activity.workbookFormalAssessment'],
           workbookEvidence: excludeAttemptId !== undefined,
           include: async (_, fact) => Boolean(await k.readable(() =>
             hc.verifyExternalSourceFact(tx, fact, 'storage', check, true))),
         });
+        await base.preloadPinned([...snapshots.values()].flatMap(edgeSources));
         const { result, review } = await loadPaperItemBacktrace({
           tx,
           read,
@@ -259,7 +276,7 @@ export function w3RoutePack(db: k.Db, issueBank: IssueBank): hc.RoutePack {
           snapshots,
           unavailable: k.isFactUnavailable,
           ...(excludeAttemptId !== undefined ? { excludeAttemptId } : {}),
-          practice: await isPracticeWorkbook(tx, paperId),
+          target,
         }).catch(workbookReadFailure);
         const transferBridge = review && projectTransferBridge({
           submitted: true, outcome: review.outcome, now: review.submittedAt, currentPaperId: paperId,
@@ -277,7 +294,9 @@ export function w3RoutePack(db: k.Db, issueBank: IssueBank): hc.RoutePack {
           independentSuccesses: visibleBacktraceEntries(result.independentSuccesses, transferBridge?.traceTarget),
         };
         const enriched = transferBridge ? { ...visible, transferBridge } : visible;
-        const faultMicrocardDrips = projectBacktraceFaultDrips(visible, { revokedIds: await readRevokedDripIds(tx) });
+        if (!visible.similarMistakes.length && !visible.independentSuccesses.length) return enriched;
+        const revokedIds = new Set([...held, ...await readRevokedDripIds(tx)]);
+        const faultMicrocardDrips = projectBacktraceFaultDrips(visible, { revokedIds });
         return faultMicrocardDrips.length ? { ...enriched, faultMicrocardDrips } : enriched;
       }),
     );
@@ -289,18 +308,30 @@ export function w3RoutePack(db: k.Db, issueBank: IssueBank): hc.RoutePack {
         const itemId = rawItem!;
         const effectInput = { paperId, itemId };
         const digest = hc.endpointDigest(effectInput);
-        return host.writeAtWatermark(watermark, async tx => {
-          const read = hc.storageRead(tx);
-          const opened = await nm.readPaperItem(read, paperId, itemId).catch(workbookReadFailure);
-          const receipt = { ownerKind: 'session', ownerId: nearMissOwner, stepKey: requestId, label: 'near-miss-verify' } as const;
+        const receipt = { ownerKind: 'session', ownerId: nearMissOwner, stepKey: requestId, label: 'near-miss-verify' } as const;
+        return host.preparedWrite(watermark, async (tx, check) => {
+          const held = await listMemoryHolds(tx);
+          const readers = k.snapshotFactReaders(tx);
+          const available = (fact: k.FactSnapshot) => !held.has(fact.ref.id);
+          const read = hc.createExternalSourceReader(tx, {
+            purpose: 'storage', check, remoteOnly: true, base: readers('storage', available),
+          });
+          const { question: opened } = await nm.readPaperItem(read, paperId, itemId).catch(workbookReadFailure);
           const saved = await k.readEffectReceipt(tx, receipt);
           if (saved) {
             if (saved.input_digest !== digest || saved.state !== 'done')
               throw hc.requestError(409, '上次选的是另一道题，请重新选择。', 'duplicate_request_conflict');
-            return nm.reopenNearMissReceipt(read, saved.result).catch(workbookReadFailure);
+            const replay = await nm.reopenNearMissReceipt(read, saved.result).catch(workbookReadFailure);
+            return { replay };
+          }
+          if (!opened.sourceQuestionRef && !await hasAttempt(tx, paperId, hc.purpose)) {
+            return { scanned: { hit: undefined, candidate: undefined, sourceQuestionId: undefined, errorStage: undefined } };
           }
           const { snap, snapshots } = await hc.loadFlowDirectorySnapshot(tx, {
             purpose: hc.purpose,
+            excludedIds: held, questionLinkHolds: held,
+            include: async (_, fact) => Boolean(await k.readable(() =>
+              hc.verifyExternalSourceFact(tx, fact, hc.purpose, check, true))),
             directory: {
               nearMiss: {
                 paperId,
@@ -309,15 +340,30 @@ export function w3RoutePack(db: k.Db, issueBank: IssueBank): hc.RoutePack {
             },
             includeDerivations: ['activity.workbookRubricAssessment', 'activity.workbookFormalAssessment'],
           });
+          const pool = new Map(snapshots);
+          const teaching = hc.createExternalSourceReader(tx, {
+            purpose: hc.purpose, check, remoteOnly: true, base: readers(hc.purpose, available),
+          });
+          await teaching.preloadPinned([...pool.values()].flatMap(edgeSources));
+          for (const [id, fact] of pool) {
+            if (fact.type !== knowledgeEdgeType) continue;
+            const edge = hc.trySync(() => parseKnowledgeEdge(fact.value));
+            if (!edge || !await verifyKnowledgeEdge({ learner: tx.learner, read: teaching }, edge).catch(() => undefined))
+              pool.delete(id);
+          }
           const scanned = await nm.scanNearMissVerify({
             opened,
             paperId,
             itemId,
             snap,
-            snapshots,
+            snapshots: pool,
             exposed: () => loadExposedQuestionIds(tx),
-            isPoolQuestion: async id => (await inspectQuestion(tx, id))?.public.status === 'release_ready',
+            isPoolQuestion: async id => pool.has(id) && (await inspectQuestion(tx, id))?.public.status === 'release_ready',
           });
+          return { scanned };
+        }, async (tx, prepared) => {
+          if (prepared.replay) return prepared.replay;
+          const { scanned } = prepared;
           const outcome =
             scanned.hit && scanned.candidate
               ? nm.nearMissPoolHit(
@@ -336,7 +382,7 @@ export function w3RoutePack(db: k.Db, issueBank: IssueBank): hc.RoutePack {
             k.recordCompletedEffect(tx, tick, { ...receipt, input: effectInput, result: outcome as k.Json }),
           );
           return outcome;
-        });
+        }, { conflict: { code: 'near_miss_stale', message: '题目依据已变化，请重新核对。' } });
       },
       (result: unknown) => ((result as { source: string }).source === 'variant_pool' ? 201 : 200),
     );

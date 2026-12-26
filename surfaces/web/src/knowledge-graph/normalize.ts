@@ -168,16 +168,16 @@ export type GraphMeta = {
   visualRole?: 'active' | 'strategic_blank';
   shellStrip?: ShellStripView | null;
 };
-type DecayCount = { count: number | null; unknown: number };
+export type DecayCount = { count: number | null; unknown: number | null; day?: string };
 const nonnegativeInt = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null;
 const decayCount = (row: unknown): DecayCount => ({
   count: isRecord(row) ? nonnegativeInt(row.crossingBeforeTargetCount) : null,
-  unknown: isRecord(row) ? nonnegativeInt(row.unknownCount) ?? 0 : 0,
+  unknown: isRecord(row) ? nonnegativeInt(row.unknownCount) : null,
+  ...(isRecord(row) && typeof row.day === 'string' ? { day: row.day } : {}),
 });
 export type GraphExtras = {
   target: DecayCount;
   daily: readonly DecayCount[];
-  targetOffset: number;
   motifs: readonly MotifCardView[];
   pairs: readonly ContrastPairView[];
   fireCount: number;
@@ -195,17 +195,22 @@ export function readGraphExtras(raw: unknown): GraphExtras {
     }
   }
   const timeline = isRecord(r.examDecay) && r.examDecay.methodVersion === 'plan/exam-decay-timeline@2' ? r.examDecay : null;
-  const days = timeline?.daysToTarget;
+  const source = timeline?.source === 'exam' ? '考试日结束' : timeline?.source === 'manual' ? '手动预览'
+    : timeline?.source === 'default' ? '默认 14 天后' : '目标日';
+  const date = typeof timeline?.targetDay === 'string' ? timeline.targetDay :
+    typeof r.examTargetDate === 'string' ? r.examTargetDate.slice(0, 10) : undefined;
   return {
     target: decayCount(timeline),
     daily: Array.isArray(timeline?.daily) ? timeline.daily.slice(0, 31).map(decayCount) : [],
-    targetOffset: typeof days === 'number' && Number.isFinite(days) ? Math.min(30, Math.max(0, Math.round(days))) : 0,
     motifs: Array.isArray(r.crossDomainMotifs) ? (r.crossDomainMotifs as readonly MotifCardView[]) : [],
     pairs: Array.isArray(r.contrastPairs) ? (r.contrastPairs as readonly ContrastPairView[]) : [],
-    fireCount: Array.isArray(r.fireEdges) ? r.fireEdges.length : 0,
+    fireCount: new Set(readArray(r.fireEdges, edge =>
+      isRecord(edge) && typeof edge.prereqConceptId === 'string' && meta.has(edge.prereqConceptId) &&
+      typeof edge.higherConceptId === 'string' && meta.has(edge.higherConceptId) ? edge.prereqConceptId : null,
+    )).size,
     calmShield: Boolean(r.calmShieldActive),
     shieldNotice: typeof r.calmShieldNotice === 'string' ? r.calmShieldNotice : null,
-    targetDate: typeof r.examTargetDate === 'string' ? r.examTargetDate.slice(0, 10) : undefined,
+    targetDate: date ? `${source} · ${date}` : undefined,
     meta,
   };
 }

@@ -65,7 +65,8 @@ export function summarizeAttempts(items: AttemptItem[]) {
 }
 
 export const attemptHref = (paperId: string, attemptId: string, itemId: string) =>
-  paperId ? `/papers/${paperId}?attempt=${attemptId}#${itemId}` : `/materials/records/${attemptId}`;
+  paperId ? `/papers/${paperId}?${new URLSearchParams({ attempt: attemptId, ...(itemId && { item: itemId }) })}`
+    : `/materials/records/${attemptId}`;
 
 export function mistakeSummary(attempt: RecordFlowAttempt, snap: FlowGraphSnapshot, label?: string | null) {
   const submitted = rec(rec(snap.factsById.get(attempt.attemptId)?.data).paper);

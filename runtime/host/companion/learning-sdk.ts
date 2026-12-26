@@ -27,7 +27,9 @@ import {
   type Revision,
   type Tick,
 } from '@mangekyo/kernel/host-api';
-import { licensedQuestionCopy, workbookAnswerDisplayCandidates } from '@mangekyo/module-activity/views/evidence-read';
+import {
+  licensedQuestionCopy, openMountedWorkbookItems, workbookAnswerDisplayCandidates,
+} from '@mangekyo/module-activity/views/evidence-read';
 import {
   activityEvidenceSlice, classifyEvidenceNovelty, workbookExamPacingEvent, workbookExamPacingItems,
   type ActivityEvidenceNoveltyInput,
@@ -306,6 +308,7 @@ export async function readLearningSdk(
   const rawItems: ActivityEvidenceNoveltyInput[] = [];
   const omissions: NonNullable<CanonicalEvidenceSliceV1['omissions']>[number][] = [];
   const evidence = studioWorkbookEvidence(purpose, access.maySend);
+  const mountedItem = openMountedWorkbookItems(tx, tracked, isResearchUnavailable);
   function omit(ref: { id: FactId; rev: Revision }, reason: string, itemId?: string) {
     omissions.push({ ref, ...(itemId ? { item_id: itemId } : {}), reason });
   }
@@ -346,6 +349,11 @@ export async function readLearningSdk(
         if (BigInt(recordedAt) > BigInt(watermark) || observation.submittedAt > asOf)
           return omit(ref, 'outside-evidence-window', item.id);
         const concepts = await evidence.readItemDimensions(tx, tracked, item.sourceQuestionRef, tick);
+        // Ordinary workbook help events alone cannot attest to a clean display. Reopen its presentation,
+        // previous feedback and other mounts before accepting an independent result.
+        const helpLevel = !posttest && process.helpLevel === 'unknown'
+          ? (await mountedItem(fact.ref, opened.source.ref, item.id, tick, undefined, item)).process.helpLevel
+          : process.helpLevel;
         const itemDuration = pacing.get(item.id) ?? (items.length === 1 ? duration : undefined);
         rawItems.push({
           submission: ref,
@@ -355,7 +363,7 @@ export async function readLearningSdk(
           ...(item.prompt.trim() && { promptKey: stableId(item.prompt.normalize('NFC').trim()) }),
           occurredAt: observation.submittedAt,
           concepts,
-          helpLevel: process.helpLevel,
+          helpLevel,
           result: observation.result,
           ...(observation.scoreNorm !== undefined && { score: observation.scoreNorm }),
           ...(observation.errorStage !== undefined && { errorStage: observation.errorStage }),

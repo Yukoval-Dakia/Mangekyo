@@ -39,6 +39,7 @@ export type HandoutQuestionAnswerState = {
 };
 type HandoutQuestionRef = { readonly id: FactId; readonly rev: Revision; readonly source: 'iqdb' | 'work' | 'inline' };
 type HandoutBlockBase = {
+  readonly readingState?: 'visible' | 'advanced';
   readonly id: string; readonly title: string; readonly status: HandoutBlockStatus;
   readonly teachBack?: string;
   readonly frozenAtRev?: number; readonly updatedByAiRev?: number;
@@ -88,7 +89,8 @@ export type HandoutPatchOp =
     }
   | { readonly op: 'move'; readonly targetBlockId: string; readonly afterBlockId?: string }
   | { readonly op: 'reorder'; readonly blockIds: readonly string[] }
-  | { readonly op: 'delete' | 'skip' | 'present'; readonly targetBlockId: string };
+  | { readonly op: 'delete' | 'skip'; readonly targetBlockId: string }
+  | { readonly op: 'present'; readonly targetBlockId: string; readonly displayOnly?: boolean };
 export type HandoutDocument = {
   readonly activeBlockId?: string;
   readonly reading?: HandoutReading;
@@ -207,7 +209,7 @@ function parseHandoutBlock(raw: unknown, fallbackId: string, status: HandoutBloc
   if (o.teachBack !== undefined && o.kind !== 'explanation' && o.kind !== 'mkx')
     throw new ClassroomValidationError('口头复述应附在讲解或图解旁，不能放进答题块。');
   if (o.kind === 'mkx') {
-    const { id: _id, status: _status, teachBack: _oral, frozenAtRev, updatedByAiRev, distilledToPageId, ...body } = o;
+    const { id: _id, status: _status, teachBack: _oral, frozenAtRev, updatedByAiRev, distilledToPageId, readingState, ...body } = o;
     const diagram = parseTextbookBlockBody(body);
     if (diagram.kind !== 'mkx') throw new ClassroomValidationError('讲义图解格式无效。');
     return { ...diagram, ...oral, id, status, title: diagram.title ?? '互动图解' };
@@ -269,7 +271,11 @@ export function parseHandoutDocument(input: unknown): HandoutDocument {
     }
     const distilledToPageId = optBounded(o.distilledToPageId, 64);
     const bridgeState = base.kind === 'artifact' ? (optionalRecord(o.bridgeState) as JsonObject | undefined) : undefined;
-    return { ...base, ...revFields, ...(distilledToPageId ? { distilledToPageId } : {}), ...(bridgeState ? { bridgeState } : {}) };
+    const readingState = o.readingState === 'visible' || o.readingState === 'advanced' ? o.readingState : undefined;
+    return {
+      ...base, ...revFields, ...(readingState && { readingState }),
+      ...(distilledToPageId ? { distilledToPageId } : {}), ...(bridgeState ? { bridgeState } : {}),
+    };
   });
   const archRaw = optionalRecord(raw.archivedSnapshot);
   const first = blocks[0];

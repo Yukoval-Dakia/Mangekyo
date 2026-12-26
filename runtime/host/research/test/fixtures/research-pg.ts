@@ -1,9 +1,25 @@
 import {
-  createPropagationHooks, derivationId, storeSettledValue,
-  type DbTransaction, type FactId, type JsonObject, type Revision, type Tick,
+  createPropagationHooks, derivationId, openDurableJobs, storeSettledValue, type Db, type DurableJobHandler,
+  type DbTransaction, type FactId, type JsonObject, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { createPythonDeriverHost } from '@mangekyo/python-deriver';
-import { stableId, studioLearner } from '../../../core/identity.ts';
+import { stableId, storageRead, studioLearner } from '../../../core/identity.ts';
+import { mockProviderSettings } from '../../../companion/test/fixtures/studio-config.ts';
+import { loadStudioTestModules } from '../../../companion/test/modules.ts';
+import { openCarePause } from '../../../core/care-pause.ts';
+import { openKnowledgeMaintenance } from '../../research-maintenance.ts';
+
+export async function maintenance(db: Db, extra: Partial<Parameters<typeof openKnowledgeMaintenance>[1]> = {}) {
+  const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
+  return openKnowledgeMaintenance(db, { activity, content, carePause: openCarePause(db, companion),
+    loadProvider: async () => mockProviderSettings(), ...extra });
+}
+export const maintenanceJobs = (db: Db, run: DurableJobHandler['run']) =>
+  openDurableJobs(db, {
+    learner: studioLearner, handlers: { research_maintenance: { lane: 'bg-staff-speculative', run } },
+  });
+
+export const MAINTENANCE_GRANT = ['storage', 'teaching', 'background-research'] as const;
 
 export const BG_GRANT = ['storage', 'background-research'] as const;
 export const TEACH_GRANT = ['storage', 'teaching'] as const;
@@ -44,6 +60,21 @@ export function publishSettledSlot(
     },
     value: { kind: 'value', value: opts.value },
   }, createPropagationHooks([]));
+}
+
+export function readWitnessFacts(tx: ReadTransaction, ids: readonly FactId[]) {
+  const read = storageRead(tx);
+  return Promise.all(ids.map(id => read.fact(id, { mode: 'following' })));
+}
+
+export async function publishWitnessSlot(
+  tx: DbTransaction, tick: Tick, ids: readonly FactId[], slot: Omit<Parameters<typeof publishSettledSlot>[2], 'inputs'>,
+) {
+  const facts = await readWitnessFacts(tx, ids);
+  const inputs = facts.map(({ ref, accessEpoch }): SlotFactInput => ({
+    kind: 'fact', mode: 'following', id: ref.id, rev: ref.rev, accessEpoch,
+  }));
+  return publishSettledSlot(tx, tick, { ...slot, inputs });
 }
 
 export async function withResearchPython<T>(run: (python: ReturnType<typeof createPythonDeriverHost>) => Promise<T>) {

@@ -5,7 +5,7 @@ import { Disclosure } from './ui';
 
 type AnnotationItem = {
   annotationId: string; sourceId: string; ref: string; kind: 'highlight' | 'note'; note?: string;
-  factRev: number; teaching: boolean;
+  factRev: number; rev?: number; teaching: boolean;
   quote: string; start?: number; end?: number; occurrenceIndex?: number;
 };
 type AnnotationList = { hidden: boolean; sourceId?: string; items: AnnotationItem[] };
@@ -14,9 +14,10 @@ type ReadState = 'checking' | 'failed' | 'hidden' | 'empty' | AnnotationItem[];
 
 export function IntakeAnnotations({ sourceId, revision, refresh, blocked, isCurrent, jump }: {
   sourceId: string; revision: number; refresh: number; blocked: boolean;
-  isCurrent: () => boolean; jump: (item: AnnotationItem) => void;
+  isCurrent: () => boolean; jump: (item: AnnotationItem) => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
+  const [located, setLocated] = useState<{ item: AnnotationItem; found: boolean }>();
   const [read, setRead] = useState<ReadState>('checking');
   const [retry, setRetry] = useState(0);
   const [writing, setWriting] = useState(false);
@@ -116,10 +117,20 @@ export function IntakeAnnotations({ sourceId, revision, refresh, blocked, isCurr
           <ul className="intake-annotation-list">
             {items.map(item => (
               <li key={item.annotationId}>
-                <button type="button" className="intake-annotation-jump" onClick={() => jump(item)}>
+                <button type="button" className="intake-annotation-jump" onClick={async () => {
+                  if (!ready.current || !isCurrent()) return;
+                  const found = await jump(item);
+                  if (ready.current) setLocated({ item, found });
+                }}>
                   <span className="intake-annotation-kind">{item.kind === 'note' ? '批注' : '划重点'}</span>
                   <span className="intake-annotation-quote">{item.quote.length > 60 ? `${item.quote.slice(0, 60)}…` : item.quote}</span>
                 </button>
+                {located?.item === item && <div role="status">
+                  {located.found ? '已定位到正文中的原句。' : '当前正文中无法唯一定位，已保留批注。'}
+                  {item.rev && item.rev !== revision && <details open={!located.found}>
+                    <summary>查看更正前第 {item.rev} 版原句</summary><blockquote>{item.quote}</blockquote>
+                  </details>}
+                </div>}
                 {item.note && <p className="intake-annotation-note">{item.note}</p>}
                 {item.kind === 'note' && (
                   <button type="button" className="text-button" onClick={() => void change(item, 'teaching')}>

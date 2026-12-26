@@ -1,5 +1,6 @@
 import type { ExamPacingReviewWire, LongBreakReentryPlanWire as BaseReentryWire } from '@mangekyo/kernel';
 import { binaryEntropy } from './practice-value.ts';
+import type { EvidenceEventV1 } from '@mangekyo/kernel';
 
 type ExamPacingScoreLike = { readonly earned: number; readonly maximum: number };
 type ExamPacingRefLike = { readonly id: string; readonly rev: number };
@@ -83,6 +84,10 @@ export type ExamPacingPositiveExample = {
   readonly summaryLabel: string;
 };
 export type ExamPacingTradeoff = {
+  readonly attemptId: string;
+  readonly attemptRev: number;
+  readonly previousAttemptId: string;
+  readonly previousSubmittedAt: string;
   readonly slowerAttemptId: string;
   readonly fasterAttemptId: string;
   readonly extraDurationMs: number;
@@ -100,6 +105,7 @@ export type ExamPacingReview = {
   readonly bottleneckItems: readonly ExamPacingBottleneckItem[];
   readonly positiveStrategyExamples: readonly ExamPacingPositiveExample[];
   readonly crossAttemptTradeoffs: readonly ExamPacingTradeoff[];
+  readonly formalProcesses?: readonly ExamPacingRefLike[];
 };
 
 const pacingFields: readonly PacingMissingField[] = ['effective_duration_ms', 'score', 'paper_key', 'scale_key'];
@@ -143,7 +149,7 @@ function processExamples(result: ExamPacingResultLike) {
           ...(item.estimated_duration_ms !== undefined ? { estimatedDurationMs: item.estimated_duration_ms } : {}),
           ...(overrunRatio !== undefined ? { overrunRatio } : {}),
           laterShortfallCount,
-          summaryLabel: '这道压轴或难题过度耗时，挤压了后段可得分题。',
+          summaryLabel: '用时超过预计，后半卷有题未拿满分。',
         });
       }
       if (item.later_score_context === 'timely-skip-with-later-credit') {
@@ -155,7 +161,7 @@ function processExamples(result: ExamPacingResultLike) {
           skipped: item.skipped === true,
           returned: item.returned === true,
           laterCreditCount,
-          summaryLabel: '及时跳过难题，为后段稳拿分留出了时间。',
+          summaryLabel: '先跳过，后半卷有题拿到了分。',
         });
       }
     }
@@ -163,40 +169,64 @@ function processExamples(result: ExamPacingResultLike) {
   return { bottleneckItems, positiveStrategyExamples };
 }
 
-function tradeoffs(result: ExamPacingResultLike): readonly ExamPacingTradeoff[] {
+function tradeoffs(result: ExamPacingResultLike, events: readonly EvidenceEventV1[]): readonly ExamPacingTradeoff[] {
   if (result.strategy.kind !== 'observed') return [];
-  return result.strategy.comparisons.map(comparison => ({
-    slowerAttemptId: comparison.slower_attempt_id,
-    fasterAttemptId: comparison.faster_attempt_id,
-    extraDurationMs: comparison.extra_duration_ms,
-    scoreRateGap: comparison.score_rate_gap,
-    summaryLabel: '较慢的考次多花了时间，但得分率没有相应提升。',
-  }));
+  const { comparisons } = result.strategy;
+  // 引擎仅返回部分取舍。先在获准整卷中定下前一次，再核对这对是否确有取舍。
+  const history = events.filter(e => e.exam_pacing && e.effective_duration_ms && e.exam_pacing.score &&
+    e.exam_pacing.paper_key && e.exam_pacing.scale_key);
+  const rows: ExamPacingTradeoff[] = [];
+  for (const current of history) {
+    const same = history.filter(e => e.exam_pacing?.paper_key === current.exam_pacing?.paper_key &&
+      e.exam_pacing?.scale_key === current.exam_pacing?.scale_key &&
+      e.exam_pacing?.score?.maximum === current.exam_pacing?.score?.maximum);
+    const at = Date.parse(current.occurred_at);
+    if (same.some(e => !Number.isFinite(Date.parse(e.occurred_at)) ||
+      (e.ref !== current.ref && Date.parse(e.occurred_at) === at))) continue;
+    const earlier = same.filter(e => Date.parse(e.occurred_at) < at)
+      .sort((a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at));
+    const previous = earlier[0];
+    if (!previous || (earlier[1] && Date.parse(previous.occurred_at) === Date.parse(earlier[1].occurred_at))) continue;
+    const pair = comparisons.find(c =>
+      (c.slower_attempt_id === current.ref && c.faster_attempt_id === previous.ref) ||
+      (c.faster_attempt_id === current.ref && c.slower_attempt_id === previous.ref));
+    if (!pair) continue;
+    const faster = pair.faster_attempt_id === current.ref;
+    const format = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 1 });
+    const minutes = pair.extra_duration_ms / 60_000;
+    const duration = minutes < 0.1 ? '不足 0.1 分钟' : `${format(minutes)} 分钟`;
+    const points = Number((pair.score_rate_gap * 100).toPrecision(12));
+    const gap = points < 0.1 ? '不足 0.1' : format(points);
+    const score = points === 0 ? '得分率相同' : `得分率${faster ? '高' : '低'} ${gap} 个百分点`;
+    rows.push({
+      attemptId: current.ref, attemptRev: current.rev, previousAttemptId: previous.ref,
+      previousSubmittedAt: previous.occurred_at,
+      slowerAttemptId: pair.slower_attempt_id, fasterAttemptId: pair.faster_attempt_id,
+      extraDurationMs: pair.extra_duration_ms, scoreRateGap: pair.score_rate_gap,
+      summaryLabel: `本次${faster ? '少' : '多'}用 ${duration}，${score}。`,
+    });
+  }
+  return rows;
 }
 
-export function projectExamPacingReview(result: ExamPacingResultLike): ExamPacingReview {
+export function projectExamPacingReview(result: ExamPacingResultLike, events: readonly EvidenceEventV1[] = []): ExamPacingReview {
   const observedAttemptCount = result.attempts.filter(row => row.kind === 'observed').length;
   const unknownAttemptCount = result.attempts.length - observedAttemptCount;
   const missing = missingData(result);
   const examples = processExamples(result);
-  const crossAttemptTradeoffs = tradeoffs(result);
-  const hasObservedProcess = (result.within_attempt ?? []).some(within => within.process.kind === 'observed');
-  const processItems = (result.within_attempt ?? []).flatMap(within => (within.process.kind === 'observed' ? within.process.items : []));
-  const hasEffectiveDuration = processItems.some(item => item.effective_duration_ms !== undefined);
-  const hasLaterContext = processItems.some(item => item.later_score_context !== undefined);
-  const lacksUsableProcess =
-    result.strategy.kind === 'unknown' &&
-    (!hasObservedProcess || (!hasEffectiveDuration && !hasLaterContext && observedAttemptCount === 0));
-  if (lacksUsableProcess) {
+  const crossAttemptTradeoffs = tradeoffs(result, events);
+  const process = (result.within_attempt ?? []).filter(within => within.process.kind === 'observed');
+  const scoredProcess = process.some(within => within.later_scores.kind === 'observed' && within.later_scores.items.length);
+  if (!observedAttemptCount && !scoredProcess && !examples.bottleneckItems.length && !examples.positiveStrategyExamples.length) {
     const missingFields = [...missing.fields];
-    if (!hasEffectiveDuration && !missingFields.includes('effective_duration_ms')) missingFields.unshift('effective_duration_ms');
     const reasons = missingFields.map(field => fieldReasons[field]);
-    if (!reasons.length) reasons.push('没有卷内逐题节奏观测，无法判断及时跳过或超时挤压。');
     if (result.attempts.length === 0) reasons.push('当前没有可用考次，暂不生成节奏建议。');
     return {
       methodVersion: 'plan/exam-pacing@1',
       status: 'unknown',
-      headline: '考场节奏证据还不够，先补齐作答时长或逐题过程记录。',
+      headline: process.length && missingFields.includes('score')
+        ? '已有逐题过程记录，缺少可比较的正式评分，暂不生成配速建议。'
+        : '整卷配速证据还不够，暂不生成建议。',
       observedAttemptCount,
       unknownAttemptCount,
       missingFields,
@@ -237,6 +267,7 @@ export type LongBreakConceptCandidate = {
   readonly activityId?: string;
 };
 export type TextbookAnchor = {
+  readonly pageRev?: number;
   readonly kind: 'thoughtPin' | 'core'; readonly conceptId: string; readonly pageId: string; readonly blockId: string;
 };
 export type WarmStartAnchor = ({ readonly kind: 'shelf' } | TextbookAnchor) & { readonly minutes: 2 };
@@ -257,7 +288,7 @@ export type LongBreakReentryInput = {
   readonly minInactiveDays?: number;
   readonly maxProbeCount?: number;
   readonly totalOverdueCount?: number;
-  readonly concepts: readonly LongBreakConceptCandidate[];
+  readonly concepts: readonly (LongBreakConceptCandidate & { readonly condition?: 'steady' | 'shaky' })[];
   readonly lockedActivityIds?: readonly string[];
 };
 type ReentryBucket = 'likelyStillSolid' | 'likelyFaded' | 'uncertainNeedsProbe';
@@ -307,10 +338,12 @@ export function buildLongBreakReentryPlan(input: LongBreakReentryInput): LongBre
   const maxProbeCount = Math.min(5, finiteInteger(input.maxProbeCount, 4, 1));
   const available = input.concepts
     .filter(concept => concept.refused !== true)
-    .map(concept => ({
+    .map(({ condition, ...concept }) => ({
       ...concept,
       examWeight: Number.isFinite(concept.examWeight ?? 1) ? Math.max(0, concept.examWeight ?? 1) : 1,
-      bucket: bucketFor(concept.retentionProbability),
+      // 当天已核验的掌握状态包含误解和失误，不能只凭记忆保持率判稳。
+      bucket: condition === 'shaky' ? 'likelyFaded' as const
+        : condition === 'steady' ? 'likelyStillSolid' as const : bucketFor(concept.retentionProbability),
     }));
   const sortByInformation = (a: LongBreakConceptBucketItem, b: LongBreakConceptBucketItem) =>
     informationGain(b.retentionProbability) * b.examWeight - informationGain(a.retentionProbability) * a.examWeight ||

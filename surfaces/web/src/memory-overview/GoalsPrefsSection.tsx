@@ -7,8 +7,32 @@ import { useMemoryTask } from './KeypointsPreviewCard';
 import { postMemoryPreference } from './memory-overview-data';
 import type { MemoryActionSpec, MemoryNetworkView, NetworkDirective } from './types';
 
-function DirectiveRow({ directive, onCorrect, onForget, onChanged, onToggleHold }: {
+const entryNames: Record<string, string> = {
+  today: '今天', classroom: '课堂', companion: '同伴', materials: '材料', me: '我',
+};
+
+function DirectiveSummary({ item, occurrence }: { item: NetworkDirective; occurrence?: number | undefined }) {
+  const { feedback, origin, reopenAt } = item;
+  const source = origin === 'onboarding' ? '建档生成建议' : origin === 'turn' ? '对话确认'
+    : origin === 'learner' ? '本人设置' : '既有记录';
+  return (
+    <span className="mn-directive-text">
+      <span className="mn-source-chip">{source}</span>{' '}
+      {origin === 'onboarding' && <>{item.generatedOn ?? '建档时'} · 当时的建议，日期仅供回顾。<br /></>}
+      {feedback && <>
+        {feedback.title ?? '原推荐内容暂不可核对'}{occurrence && `（同名推荐 ${occurrence}）`}
+        {' · '}{entryNames[feedback.surface]} · {new Date(feedback.at).toLocaleString()}
+        <br />
+      </>}
+      {feedback && reopenAt ? '这项推荐' : item.text}
+      {reopenAt && <> · {item.expired ? '暂缓已结束' : '暂缓至'} {new Date(reopenAt).toLocaleString()}</>}
+    </span>
+  );
+}
+
+function DirectiveRow({ directive, onCorrect, onForget, onChanged, onToggleHold, occurrences }: {
   directive: NetworkDirective;
+  occurrences: ReadonlyMap<string, number>;
   onCorrect: (spec: MemoryActionSpec, text?: string) => Promise<void>;
   onForget: (spec: MemoryActionSpec, id: string) => Promise<void>;
   onChanged: () => void;
@@ -42,20 +66,18 @@ function DirectiveRow({ directive, onCorrect, onForget, onChanged, onToggleHold 
           <Button type="button" variant="text" size="sm" onClick={() => setEditing(false)}>取消</Button>
         </form>
       ) : (
-        <span className="mn-directive-text">
-          <span className="mn-source-chip">{directive.correct ? '对话确认' : '本人声明'}</span>{' '}
-          {directive.text}
-        </span>
+        <DirectiveSummary item={directive} occurrence={occurrences.get(directive.id)} />
       )}
       <div className="mn-keypoint-actions">
-        <Button variant="text" size="sm" disabled={busy} aria-pressed={directive.held} onClick={() => void run(() => onToggleHold(directive.id, !directive.held))}>
+        {!directive.expired && directive.origin !== 'onboarding' && <Button variant="text" size="sm" disabled={busy}
+          aria-pressed={directive.held} onClick={() => void run(() => onToggleHold(directive.id, !directive.held))}>
           {directive.held ? '恢复带入' : '暂不带入'}
-        </Button>
-        <Button variant="text" size="sm" disabled={busy} onClick={() => {
+        </Button>}
+        {!directive.expired && <Button variant="text" size="sm" disabled={busy} onClick={() => {
           setText(directive.text);
           setError('');
           setEditing(true);
-        }}>更正</Button>
+        }}>{directive.origin === 'onboarding' ? '编辑为本人偏好' : '更正'}</Button>}
         <Button
           variant="text" size="sm" className="mn-danger-link" disabled={busy}
           onClick={() => void run(async () => {
@@ -93,15 +115,22 @@ export function GoalsPrefsSection({ directives, composeDirectiveSignal = 0, onCo
     addInputRef.current?.focus();
   }, [adding, composeDirectiveSignal]);
 
-  const preferences = directives.items.filter(item => item.kind === 'preference');
-  const refusals = directives.items.filter(item => item.kind === 'refusal');
-  const rowHandlers = { onCorrect, onForget, onChanged, onToggleHold };
+  const preferences = directives.items.filter(item => item.kind === 'preference' && item.origin !== 'onboarding');
+  const refusals = directives.items.filter(item => item.kind === 'refusal' && !item.expired);
+  const history = directives.items.filter(item => item.origin === 'onboarding' || item.expired);
+  const occurrences = new Map<string, number>();
+  const byTitle = Map.groupBy(directives.items, item => item.feedback?.title);
+  for (const [title, group] of byTitle) {
+    if (!title || group.length < 2) continue;
+    group.sort((a, b) => a.feedback!.at - b.feedback!.at).forEach((item, i) => occurrences.set(item.id, i + 1));
+  }
+  const rowHandlers = { onCorrect, onForget, onChanged, onToggleHold, occurrences };
 
   function handoffToCopilot() {
     const title = '调整目标与学习偏好';
     const topic = '我的目标与偏好';
-    const activePreferences = directives.items
-      .filter(item => !item.held && item.kind === 'preference')
+    const activePreferences = preferences
+      .filter(item => !item.held && item.mayTeach)
       .slice(0, 5);
     const summaryParts = [
       directives.goal?.text ? `当前目标：${directives.goal.text}` : '当前尚未设定目标',
@@ -163,13 +192,19 @@ export function GoalsPrefsSection({ directives, composeDirectiveSignal = 0, onCo
           )}
         </SurfaceCard>
         <SurfaceCard className="mn-goal-cell">
-          <h3>我明确不想用的</h3>
+          <h3>我拒绝或暂缓的推荐与做法</h3>
           <ul>
             {refusals.map(item => <DirectiveRow key={`${item.id}:${item.rev}`} directive={item} {...rowHandlers} />)}
             {!refusals.length && <li className="mn-empty">还没有指定不想用的做法。</li>}
           </ul>
         </SurfaceCard>
       </div>
+      {history.length > 0 && (
+        <details>
+          <summary>建档建议与已结束的暂缓</summary>
+          <ul>{history.map(item => <DirectiveRow key={item.id} directive={item} {...rowHandlers} />)}</ul>
+        </details>
+      )}
     </section>
   );
 }

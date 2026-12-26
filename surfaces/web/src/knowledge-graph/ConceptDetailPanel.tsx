@@ -141,7 +141,7 @@ const IDLE_AUTHORING: AuthoringState = {
 
 export function ConceptDetailPanel({
   node, nodes, edges, pending, showTitle, onSelectNode, settings,
-  onIdeaSaved, onNavigate, onCaptureMaterial, onSelectQuestion, onCiteToCompanion, contrastPairs, shellStrip,
+  onIdeaSaved, onNavigate, onCaptureMaterial, onCiteToCompanion, contrastPairs, shellStrip,
 }: {
   node: KnowledgeGraphNode; nodes: readonly KnowledgeGraphNode[]; edges: KnowledgeGraphResponse['edges'];
   pending: KnowledgeGraphResponse['pendingProposals']; showTitle: boolean; onSelectNode: (id: string) => void;
@@ -439,7 +439,7 @@ export function ConceptDetailPanel({
         </Disclosure>
       )}
       <ConceptTraces id={node.id} />
-      <PastWorkContrastCard pairs={contrastPairs ?? []} {...(onSelectQuestion ? { onSelectQuestion } : {})} />
+      <PastWorkContrastCard pairs={contrastPairs ?? []} onNavigate={onNavigate} />
       <MonsterShellStripOverlay strip={shellStrip} {...(onNavigate ? { onNavigate } : {})} />
 
       <Disclosure variant="card" lazy summary={basisDescription(node.mastery.basisRefs)}>

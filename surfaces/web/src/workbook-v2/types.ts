@@ -83,6 +83,9 @@ export type CodeSandboxConfig = {
 
 export type TopologyInput = { readonly slotId: string; readonly path: string; readonly kind: 'diagram' | 'circuit' };
 type QuestionBase = {
+  readonly diagramOverlay?: Extract<
+    import('../../../../modules/activity/views/workbook-values').WorkbookQuestionView, { kind: 'numeric' }
+  >['diagramOverlay'];
   choice?: { multiple: boolean; options: readonly { label: string; text: string }[] } | null;
   readonly conceptIds?: readonly string[];
   id: string;
@@ -122,7 +125,7 @@ export type MasterFirst30sWire = {
   readonly problemEye: string;
   readonly candidateOpenings: readonly string[];
   readonly temptingDeadEnd: { readonly trap: string; readonly retreatSignal: string };
-};
+} | { readonly source: 'explanation'; readonly prompt: string; readonly explanation: string };
 
 export type WorkbookV2Detail = {
   id: string;
@@ -167,10 +170,15 @@ type PacingLine = {
 };
 export type PacingReminder = RevisionRef & { readonly paperId: string; readonly line: string; readonly attemptId: string };
 export type ExamPacingMirror = {
+  readonly formalProcesses?: readonly RevisionRef[];
   readonly status: 'ready' | 'unknown';
   readonly positiveStrategyExamples: readonly PacingLine[];
   readonly bottleneckItems: readonly PacingLine[];
   readonly crossAttemptTradeoffs: readonly {
+    readonly attemptId: string;
+    readonly attemptRev: number;
+    readonly previousAttemptId: string;
+    readonly previousSubmittedAt: string;
     readonly slowerAttemptId: string;
     readonly fasterAttemptId: string;
     readonly summaryLabel: string;

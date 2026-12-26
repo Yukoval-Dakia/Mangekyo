@@ -181,6 +181,14 @@ function mapVisionUsage(u: AgentUsage): VisionUsageSummary | undefined {
   };
 }
 
+export function visionCallSummary(call: AgentUsage) {
+  const usage = mapVisionUsage(call);
+  return {
+    reportedModel: call.reportedModel ?? call.model, elapsedMs: call.durationMs,
+    ...(usage ? { usage } : {}),
+  };
+}
+
 function toVisionProvider(config: VisionLlmConfig): TeachingProvider {
   if (!config || typeof config.baseUrl !== 'string' || !config.baseUrl.trim())
     throw new VisionOcrError('invalid_config', '强视觉模型 baseUrl 为空。');
@@ -324,15 +332,14 @@ export async function extractPhotoWithVisionOrFallback<TParsed = unknown>(
       },
       buildSkillRunOptions(provider, input.visionConfig, { signal: input.signal, fetch: input.fetch }),
     );
-    const usage = mapVisionUsage(res.usage);
+    const { reportedModel, ...summary } = visionCallSummary(res.usage);
     return {
       kind: 'vision_llm',
       rawText: res.rawText,
       parsed: res.output,
-      model: res.usage.reportedModel ?? res.usage.model,
+      model: reportedModel,
       normalized,
-      elapsedMs: res.usage.durationMs,
-      ...(usage ? { usage } : {}),
+      ...summary,
     };
   } catch (error) {
     if (input.signal?.aborted) throw input.signal.reason ?? error;
@@ -428,6 +435,7 @@ export async function extractMultiPagePaperWithVisionOrFallback<TParsed = unknow
 
 export type VisionOcrCallTelemetry = {
   readonly page: number;
+  readonly questionIndex?: number;
   readonly totalPages: number;
   readonly route: string;
   readonly requestedModel: string;
@@ -471,18 +479,18 @@ export function visionOcrEffectRecords(
   work: { readonly workId: string; readonly generation: string },
   telemetry: readonly VisionOcrCallTelemetry[],
 ) {
-  return telemetry.map(entry => ({
-    ownerKind: 'session' as const,
-    ownerId,
-    stepKey: `vision-ocr:r${documentRev}:p${entry.page}`,
-    label: 'vision-ocr',
-    providerEffectId: `vision-ocr:${work.workId}:g${work.generation}:p${entry.page}`,
-    input: { model: entry.requestedModel, page: entry.page, totalPages: entry.totalPages },
-    result: {
-      reportedModel: entry.reportedModel,
-      elapsedMs: entry.elapsedMs,
-      route: entry.route,
-      ...(entry.usage ? { usage: entry.usage } : {}),
-    },
-  }));
+  return telemetry.map(entry => {
+    const { page, questionIndex, totalPages, requestedModel, reportedModel, elapsedMs, route, usage } = entry;
+    const stage = questionIndex === undefined ? '' : `:q${questionIndex}`;
+    const position = `g${work.generation}:p${page}${stage}`;
+    return {
+      ownerKind: 'session' as const,
+      ownerId,
+      stepKey: `vision-ocr:r${documentRev}:${position}`,
+      label: 'vision-ocr',
+      providerEffectId: `vision-ocr:${work.workId}:${position}`,
+      input: { model: requestedModel, page, totalPages, ...(questionIndex !== undefined && { questionIndex }) },
+      result: { reportedModel, elapsedMs, route, ...(usage && { usage }) },
+    };
+  });
 }

@@ -43,6 +43,10 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
     tool: ToolSpec;
     store: AgentCheckpointStore;
     answered: boolean;
+    boundPair?: {
+      complete: boolean;
+      contrast: { before: string; change: string; after: readonly string[] };
+    };
     bindState?: (capture: () => unknown) => void;
     loadState?: () => Promise<unknown>;
   } | undefined;

@@ -121,15 +121,21 @@ export function Companion({ search, navSeq = 0, onNavigate, ...props }: Companio
     return <MaterialChat key={`${materialId}:${query.get('mode') ?? ''}`} id={materialId} prepare={query.get('mode') === 'prepare'} {...roomProps} />;
   }
   const entry = recordFromQuery(query);
+  if (!entry && query.get('reviewAccount') === '1')
+    return <ChatRoom key="review-account" mode="companion" reviewAccount {...roomProps} />;
   if (query.has('record') && !entry) {
     return <><PageTitle title="同伴" /><p role="alert">记录链接已失效，请从原记录重新进入。</p><Button variant="text" onClick={startNewChat}>开始普通对话</Button></>;
   }
-  return <ChatRoom key={`new:${entry ? `${entry.kind}:${entry.id}` : 'companion'}:${freshSeq}:${navSeq}`} mode="companion" entry={entry} {...roomProps} />;
+  const room = entry ? `${entry.kind}:${entry.id}:${entry.rev}` : 'companion';
+  return <ChatRoom key={`new:${room}:${freshSeq}:${navSeq}`} mode="companion" entry={entry} {...roomProps} />;
 }
 
 function ChatRoom({
   mode, initial, chats, source, entry, settings, exploration, onReceived, prepare = false, onOpenSettings, onNavigate, onNewChat,
-}: RoomProps & { mode: string; initial?: Session; source?: Material; entry?: CurrentObject | undefined; prepare?: boolean }) {
+  reviewAccount = false,
+}: RoomProps & {
+  mode: string; initial?: Session; source?: Material; entry?: CurrentObject | undefined; prepare?: boolean; reviewAccount?: boolean;
+}) {
   const [activeId, setActiveId] = useState<string | undefined>(initial?.id);
   const handleSessionCreated = useCallback((id: string) => {
     setActiveId(id);
@@ -146,9 +152,9 @@ function ChatRoom({
         <div className={historyList.length === 0 ? 'chat-layout chat-layout--empty' : 'chat-layout'}>
           <CompanionCorePane
             mode="page" active caseId={mode} initial={initial} settings={settings} source={source}
-            curiosity={Boolean(exploration)} quote={exploration?.quote}
+            reviewAccount={reviewAccount} curiosity={!reviewAccount && Boolean(exploration)} quote={reviewAccount ? '' : exploration?.quote}
             supplement={exploration?.supplement} onReceived={onReceived}
-            startWithReading={!exploration && mode === 'companion' && !initial && !source && !entry && !prepare}
+            startWithReading={!reviewAccount && !exploration && mode === 'companion' && !initial && !source && !entry && !prepare}
             prepare={prepare} entry={entry} onOpenSettings={onOpenSettings} onNavigate={onNavigate}
             onSessionCreated={handleSessionCreated} onReloadChats={chats.reload}
           />

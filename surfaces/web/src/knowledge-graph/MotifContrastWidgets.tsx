@@ -1,22 +1,28 @@
 import { useState } from 'react';
+import { handleInternalLinkClick } from '../shared/safe-navigation';
 import { Button, Chip, Disclosure, EmptyState, SurfaceCard } from '../ui';
 import { MotifBoundary, useMotifBreakdown } from './MotifBreakdown';
+import type { DecayCount } from './normalize';
 import './motif-contrast.css';
 
+type Work = {
+  attemptId: string; attemptRev: number; paperId: string; itemId: string;
+  occurredAt: string; help: 'independent' | 'assisted' | 'unknown';
+};
 export type ContrastPairView = {
   readonly archetypeId: string;
   readonly archetypeTitle: string;
   readonly leftQuestionId: string;
   readonly leftTitle: string;
   readonly leftSourcePaperTitle?: string;
-  readonly leftConclusion?: string;
+  readonly leftWork: Work;
   readonly rightQuestionId: string;
   readonly rightTitle: string;
   readonly rightSourcePaperTitle?: string;
-  readonly rightConclusion?: string;
+  readonly rightWork: Work;
   readonly preservedInvariants: readonly string[];
   readonly changedCondition: string;
-  readonly conclusionSplitSummary: string;
+  readonly conclusionsDiffer: boolean;
 };
 export type ShellStripLinkView = { readonly id: string; readonly title: string; readonly href: string };
 export type ShellStripView = {
@@ -36,20 +42,21 @@ export type MotifCardView = {
   readonly members: readonly { readonly nodeId: string; readonly title: string; readonly discipline: string; readonly evidenceSummary: string }[];
 };
 
-export function PastWorkContrastCard({ pairs, defaultOpen = false, onSelectQuestion }: {
+export function PastWorkContrastCard({ pairs, defaultOpen = false, onNavigate }: {
   readonly pairs: readonly ContrastPairView[];
   readonly defaultOpen?: boolean;
-  readonly onSelectQuestion?: (questionId: string) => void;
+  readonly onNavigate?: ((href: string) => void) | undefined;
 }) {
-  if (pairs.length === 0) return null;
+  const eligible = pairs.filter(pair => pair.leftWork && pair.rightWork);
+  if (!eligible.length) return null;
   return (
-    <Disclosure variant="card" lazy defaultOpen={defaultOpen} summary={`同母题旧作对照（${pairs.length} 组 · 静默阅读）`}>
+    <Disclosure variant="card" lazy defaultOpen={defaultOpen} summary={`同母题旧作对照（${eligible.length} 组 · 静默阅读）`}>
       <div className="mc-stack">
-        {pairs.map(p => (
+        {eligible.map(p => (
           <SurfaceCard key={`${p.leftQuestionId}:${p.rightQuestionId}:${p.changedCondition}`} tone="low" pad="compact" className="mc-card">
             <header className="mc-row-head">
               <strong>{p.archetypeTitle}</strong>
-              <Chip tone="amber">单条件变化：{p.changedCondition}</Chip>
+              <Chip tone="amber">变化处 · {p.changedCondition}</Chip>
             </header>
             <div className="mc-chip-row">
               <span className="mc-label">保留不变条件</span>
@@ -57,17 +64,27 @@ export function PastWorkContrastCard({ pairs, defaultOpen = false, onSelectQuest
             </div>
             <div className="mc-two-col">
               {[
-                { id: p.leftQuestionId, title: p.leftTitle, paper: p.leftSourcePaperTitle, conc: p.leftConclusion },
-                { id: p.rightQuestionId, title: p.rightTitle, paper: p.rightSourcePaperTitle, conc: p.rightConclusion },
-              ].map(side => (
-                <div key={side.id} className="mc-box">
-                  <button type="button" className="mc-link-btn" onClick={() => onSelectQuestion?.(side.id)}>{side.title}</button>
-                  {side.paper && <small className="mc-muted">{side.paper}</small>}
-                  {side.conc && <p className="mc-text">{side.conc}</p>}
-                </div>
-              ))}
+                { id: p.leftQuestionId, title: p.leftTitle, paper: p.leftSourcePaperTitle, work: p.leftWork },
+                { id: p.rightQuestionId, title: p.rightTitle, paper: p.rightSourcePaperTitle, work: p.rightWork },
+              ].map(({ id, title, paper, work }) => {
+                const query = new URLSearchParams({
+                  attempt: work.attemptId, item: work.itemId, attemptRev: String(work.attemptRev),
+                });
+                const href = `/papers/${encodeURIComponent(work.paperId)}?${query}`;
+                const help = work.help === 'independent' ? '独立作答' : work.help === 'assisted' ? '受助作答' : '帮助情况未知';
+                return (
+                  <div key={id} className="mc-box">
+                    <a className="mc-link-btn" href={href}
+                      onClick={e => handleInternalLinkClick(e, href, onNavigate)}>{title}</a>
+                    {paper && <small className="mc-muted">{paper}</small>}
+                    <time dateTime={work.occurredAt}>
+                      {new Date(work.occurredAt).toLocaleDateString('zh-CN')} · {help}
+                    </time>
+                  </div>
+                );
+              })}
             </div>
-            <p className="mc-text">结论分化：{p.conclusionSplitSummary}</p>
+            {p.conclusionsDiffer && <p className="mc-text">两题经核验的结论不同。</p>}
           </SurfaceCard>
         ))}
       </div>
@@ -147,39 +164,52 @@ export function MotifConstellationPanel({ motifs, onSelectNode, allowInvite = tr
   );
 }
 
+function DecayCounts({ estimate }: { estimate: DecayCount | undefined }) {
+  const count = estimate?.count;
+  const unknown = estimate?.unknown;
+  return <>
+    {count == null ? <Chip>保持率预测未知</Chip>
+      : <Chip tone={count > 0 ? 'amber' : 'sage'}>预计降至 60% 或以下 {count} 项</Chip>}
+    {unknown != null && unknown > 0 && <Chip>{unknown} 项未知</Chip>}
+  </>;
+}
+
 export function ExamDecayTimelineBar({
   dayOffset, maxDays = 30, targetDateLabel, calmShieldActive, calmShieldNotice,
-  crossingCount, unknownCount, onReset, fireEdgeCount = 0, dimStrategicBlanks = true, onDayOffsetChange, onToggleDimStrategicBlanks,
+  target, estimate, onReset, fireEdgeCount = 0, dimStrategicBlanks = true,
+  onDayOffsetChange, onToggleDimStrategicBlanks,
 }: {
   readonly dayOffset: number;
   readonly maxDays?: number;
   readonly targetDateLabel?: string;
   readonly calmShieldActive: boolean;
   readonly calmShieldNotice?: string | null;
-  readonly crossingCount: number | null;
-  readonly unknownCount: number;
+  readonly target: DecayCount;
+  readonly estimate: DecayCount | undefined;
   readonly onReset?: (() => void) | undefined;
   readonly fireEdgeCount?: number;
   readonly dimStrategicBlanks?: boolean;
   readonly onDayOffsetChange: (days: number) => void;
   readonly onToggleDimStrategicBlanks?: (dim: boolean) => void;
 }) {
+  const day = `第 ${dayOffset} 天${estimate?.day ? ` · ${estimate.day}` : ''}`;
   return (
-    <SurfaceCard tone="low" pad="compact" className={`mc-card${calmShieldActive ? ' mc-decay-calm' : ''}`} aria-label="考日衰减时间轴预览">
+    <SurfaceCard tone="low" pad="compact"
+      className={`mc-card${calmShieldActive ? ' mc-decay-calm' : ''}`} aria-label="保持率预览">
+      {targetDateLabel && <div className="mc-chip-row">
+        <strong>{targetDateLabel}</strong>
+        {!calmShieldActive && <DecayCounts estimate={target} />}
+      </div>}
       <div className="mc-row-head">
         <label className="mc-slider-label">
-          <span>保持率预览 · {targetDateLabel ?? (dayOffset ? `${dayOffset} 天后` : '今天')}</span>
+          <span>每日预览 · {day}</span>
           <input type="range" disabled={maxDays === 0} min={0} max={maxDays} step={1} value={dayOffset}
-            onChange={e => onDayOffsetChange(Number(e.target.value))} />
+            aria-valuetext={day} onChange={e => onDayOffsetChange(Number(e.target.value))} />
         </label>
         <div className="mc-chip-row">
-          {calmShieldActive
-            ? <Chip tone="sage">考前 48h 冷静护盾</Chip>
-            : crossingCount === null ? <Chip>保持率预测未知</Chip>
-              : <Chip tone={crossingCount > 0 ? 'amber' : 'sage'}>预计降至 60% 或以下 {crossingCount} 项</Chip>}
-          {!calmShieldActive && crossingCount !== null && unknownCount > 0 && <Chip>另有 {unknownCount} 项未知</Chip>}
-          {onReset && <Button variant="outlined" size="sm" onClick={onReset}>回到目标日</Button>}
-          {fireEdgeCount > 0 && <Chip tone="sage">练大题自动保鲜基础：{fireEdgeCount}</Chip>}
+          {calmShieldActive ? <Chip tone="sage">考前 48h 冷静护盾</Chip> : <DecayCounts estimate={estimate} />}
+          {onReset && <Button variant="outlined" size="sm" onClick={onReset}>重置每日预览</Button>}
+          {fireEdgeCount > 0 && <Chip tone="sage">独立练习关联了 {fireEdgeCount} 个基础点</Chip>}
           {onToggleDimStrategicBlanks && (
             <Button variant={dimStrategicBlanks ? 'tonal' : 'outlined'} size="sm" aria-pressed={dimStrategicBlanks} onClick={() => onToggleDimStrategicBlanks(!dimStrategicBlanks)}>
               {dimStrategicBlanks ? '战略留白：已淡显' : '战略留白：原样显示'}

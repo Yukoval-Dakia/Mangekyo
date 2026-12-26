@@ -4,7 +4,7 @@ import {
   type RecordFlowMasteryLevel, type RecordFlowProvenance, type RecordFlowView,
 } from './api';
 import { BankPractice } from './bank-practice';
-import { ConceptReading, FixedRecord } from './concept-reading';
+import { AttemptReviewLink, ConceptReading, FixedRecord } from './concept-reading';
 import { RecordQuestionLink, teachingPage, type CurrentObject } from './current-record';
 import { attemptVerdictLabel, errorStageLabel, hypothesisStatusLabel, recordKindLabel, relationLabel } from './learning-labels.ts';
 import MathText from './math-text';
@@ -20,6 +20,7 @@ import './workspace-records.css';
 type Entry = { id: string; kind?: string; rev: number; title: string; excerpt: string; author: string };
 type Detail = Entry & {
   type?: string; category?: string; teaching?: boolean; text: string; nextOffset: number | null;
+  reviewPaperId?: string; occurredAt?: string | null;
   related?: { id: string; title: string }[];
   question?: { prompt: string; answer?: string; rubric?: string };
   interaction?: unknown;
@@ -376,6 +377,7 @@ function CurrentRecord({ id }: { id: string }) {
           )}
           {exactFlow && <NextActionsBar flow={exactFlow} title={item.title} item={item} />}
           <article className="m3-card record-body" aria-label="记录正文">
+            <AttemptReviewLink item={item} />
             {teachingPage(item) && <RecordQuestionLink kind="page" record={item} />}
             {item.type === 'content.asset' && item.kind === 'question' && item.teaching && (
               <BankPractice key={`${item.id}:${item.rev}`} source={{ id: item.id, rev: item.rev }} />

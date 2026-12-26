@@ -4,6 +4,7 @@ import {
   sameJsonValue, strictlyWidens, type Asset, type AssetBasis, type AssetReadContext, type QuestionAsset,
 } from '../../views/asset-contract.ts';
 import { materialType } from '../../views/text-material.ts';
+import { intakeDiagramSourceType } from '../../views/question-public-capture.ts';
 
 type IntakeRead = AssetReadContext['read'];
 export const changedSource = () => new AssetBasisError('题目来源未授权教学用途或依据已变化。', 'basis_stale');
@@ -40,21 +41,48 @@ export function rebindIntakeSources<A extends Pick<QuestionAsset, 'basis' | 'blo
 const continuationStepLimit = 16;
 const canonicalAsset = (asset: Asset) => ({ ...asset, basis: mergeTextbookBasis(asset.basis ?? [], []) });
 
-async function verifyBasisWidening(read: IntakeRead, oldSource: AssetBasis, newSource: AssetBasis) {
+// 共享题还会因父题重新绑定同一份材料而升版。只允许这一层，父题的依据必须直接落在原材料和采集文档上。
+function sharedParent(child: Asset, witness: AssetBasis, pinned: FactSnapshot) {
+  if (child.kind !== 'question' || witness.type !== assetType) return false;
+  const refs = child.blocks.flatMap(({ body }) =>
+    body.kind === 'sharedMaterial' && body.source.type === assetType ? [body.source] : []);
+  const [ref] = refs;
+  if (refs.length !== 1 || ref?.anchor.kind !== 'block' || ref.fact.id !== witness.id ||
+      ref.fact.rev !== witness.rev || ref.fact.learner !== pinned.ref.learner) return false;
+  const parent = parseAsset(pinned.value);
+  if (parent.kind !== 'question' || parent.promptBlockId !== ref.anchor.blockId) return false;
+  const [material, document, ...extra] = parent.basis ?? [];
+  if (material?.type !== materialType || extra.length || (document && document.type !== intakeDiagramSourceType)) return false;
+  if (!parent.basis?.every(source => child.basis?.some(entry => sameJsonValue(source, entry)))) return false;
+  return parent.blocks.some(({ body }) => body.kind === 'reference' && body.role === 'citation' &&
+    body.target.anchor.kind === 'whole' && body.target.type === materialType &&
+    body.target.fact.learner === pinned.ref.learner && body.target.fact.id === material.id && body.target.fact.rev === material.rev);
+}
+
+async function verifyBasisWidening(read: IntakeRead, child: Asset, oldSource: AssetBasis, newSource: AssetBasis) {
   if (oldSource.id !== newSource.id || oldSource.type !== newSource.type || newSource.rev <= oldSource.rev) return false;
   const steps = newSource.rev - oldSource.rev;
-  if (steps > continuationStepLimit ||
-      BigInt(newSource.epoch) - BigInt(oldSource.epoch) !== BigInt(steps)) return false;
+  const grants = BigInt(newSource.epoch) - BigInt(oldSource.epoch);
+  if (steps > continuationStepLimit || grants < 0n || grants > BigInt(steps)) return false;
   let previous = await read.fact(oldSource.id, { mode: 'pinned', rev: oldSource.rev });
   if (previous.type !== oldSource.type) return false;
+  const rebind = grants < BigInt(steps);
+  if (rebind && !sharedParent(child, oldSource, previous)) return false;
+  let widened = 0n;
   for (let hop = 1; hop <= steps; hop += 1) {
     const rev = hop === steps ? newSource.rev : oldSource.rev + hop;
     const next = await read.fact(oldSource.id, { mode: 'pinned', rev: rev as Revision });
-    if (next.type !== oldSource.type || !sameJsonValue(next.value, previous.value) ||
-        !strictlyWidens(previous.purpose, next.purpose)) return false;
+    if (next.type !== oldSource.type) return false;
+    if (sameJsonValue(next.value, previous.value)) {
+      if (!strictlyWidens(previous.purpose, next.purpose)) return false;
+      widened += 1n;
+    } else {
+      if (!rebind || !sameJsonValue(previous.purpose, next.purpose)) return false;
+      if (!await verifyMonotonicRebind(read, parseAsset(previous.value), parseAsset(next.value), next.ref.learner)) return false;
+    }
     previous = next;
   }
-  return true;
+  return widened === grants;
 }
 
 function sourceByTarget(learner: FactSnapshot['ref']['learner'], target: AssetBasis): FactSnapshot {
@@ -83,7 +111,7 @@ async function verifyMonotonicRebind(
     if (oldEntries.length === 1 && sameJsonValue(oldEntries[0], target)) continue;
     for (const oldEntry of oldEntries) {
       if (oldEntry.type !== target.type) return false;
-      if (!sameJsonValue(oldEntry, target) && !await verifyBasisWidening(read, oldEntry, target)) return false;
+      if (!sameJsonValue(oldEntry, target) && !await verifyBasisWidening(read, previous, oldEntry, target)) return false;
     }
     updates.set(id, sourceByTarget(learner, target));
   }

@@ -1,5 +1,5 @@
 import { expect } from 'vitest';
-import { factId, listWorkRows, relayPending, type JsonObject, type Revision } from '@mangekyo/kernel/host-api';
+import { factId, listWorkRows, relayPending, type Db, type JsonObject, type Revision } from '@mangekyo/kernel/host-api';
 import {
   workbookAssessmentPurpose, workbookDraft, workbookRubricAssessmentType,
 } from '@mangekyo/module-activity/views/workbook-values';
@@ -24,11 +24,31 @@ const okDelta = (verdict = 'correct', reference = '42') => ({
     verdict, checks: [{ criterion: '结果', status: verdict, reference, quote: '42', earned: 1, possible: 1 }],
   }),
 });
-const routeOf = (s: ReturnType<typeof writeAssessmentSettings>) => ({
-  model: s.model, baseUrl: s.baseUrl, protocol: s.protocol,
-  reasoningEffort: s.reasoningEffort, providerId: s.activeProviderId,
+type Settings = ReturnType<typeof writeAssessmentSettings>;
+const manualRequest = (s: Settings, questionId: string, requestId: string) => ({
+  questionId, requestId, providerBaseUrl: s.baseUrl, consent: 'send-question-answer-rubric',
+  route: {
+    model: s.model, baseUrl: s.baseUrl, protocol: s.protocol,
+    reasoningEffort: s.reasoningEffort, providerId: s.activeProviderId,
+  },
 });
-const activeDerivations = async (db: Parameters<Parameters<typeof studioPgTest>[1]>[0], slotType: string) =>
+async function withGrader(
+  respond: Parameters<typeof startMockServer>[0],
+  run: (settings: Settings, config: ReturnType<typeof assessmentConfig>) => Promise<void>,
+) {
+  const provider = await startMockServer(respond);
+  const config = assessmentConfig('mangekyo-assessment-');
+  try {
+    await run(writeAssessmentSettings(config, provider.origin), config);
+  } finally {
+    config.close();
+    await provider.close();
+  }
+}
+const arithmeticDraft = (title: string) => workbookDraft({
+  title, questions: [{ kind: 'rubric', prompt: '计算 6 × 7。', rubric: '检查结果。' }],
+});
+const activeDerivations = async (db: Db, slotType: string) =>
   (await db.query(
     'SELECT id FROM derivations WHERE learner_id=$1 AND slot_type=$2 AND effective_tick IS NOT NULL',
     [studioLearner, slotType],
@@ -39,9 +59,7 @@ for (const scenario of [
 ] as const) {
   studioPgTest(`MAN-17 formal assessment: ${scenario}`, async db => {
     const paperId = factId(stableId('assessment-revocation-paper'));
-    const draft = workbookDraft({
-      title: '计算', questions: [{ kind: 'rubric', prompt: '计算 6 × 7。', rubric: '检查结果。' }],
-    });
+    const draft = arithmeticDraft('计算');
     const { release: assessmentRelease } = formalAssessmentRelease(paperId, draft);
     await seedAssessmentPaper(db, paperId, { ...draft, assessmentRelease }, ['storage', workbookAssessmentPurpose]);
     const assessment = openWorkbookAssessment(db, createDefaultWorkbookAssessmentHost());
@@ -54,7 +72,7 @@ for (const scenario of [
     const python = authorized || scenario === 'revoked Python follow-up';
     const requests: string[][] = [];
     let revocation: Promise<void> | undefined;
-    const provider = await startMockServer(async (_req, res, raw) => {
+    await withGrader(async (_req, res, raw) => {
       const { messages } = JSON.parse(raw) as { messages: { role: string }[] };
       requests.push(messages.map(m => m.role));
       if (requests.length === 1 && !authorized) {
@@ -71,10 +89,7 @@ for (const scenario of [
           function: { name: 'python_check', arguments: JSON.stringify({ expression: '6 * 7 == 42' }) } }],
       } : okDelta();
       sseDelta(res, delta, toolUse ? 'tool_calls' : 'stop');
-    });
-    const config = assessmentConfig('mangekyo-formal-assessment-');
-    try {
-      const s = writeAssessmentSettings(config, provider.origin);
+    }, async (s, config) => {
       writeAuthorizedRoute(config, { baseUrl: s.baseUrl, model: s.model }, 'assessment-grant');
       await relayPending(db, ref => assessment.execute(ref));
       expect(requests)
@@ -83,115 +98,84 @@ for (const scenario of [
       expect((await workbook.get(paperId)).attempts[0]?.formalAssessment)
         .toMatchObject({ state: authorized ? 'complete' : 'blocked' });
       expect(await activeDerivations(db, workbookAssessmentSlot)).toBe(authorized ? 1 : 0);
-    } finally {
-      config.close();
-      await provider.close();
-    }
+    });
   });
 }
 
 studioPgTest('MAN-17 manual rubric checks attempt access before retrying a 503', async db => {
   const paperId = factId(stableId('manual-retry-paper'));
-  const draft = workbookDraft({
-    title: '手动批改', questions: [{ kind: 'rubric', prompt: '计算 6 × 7。', rubric: '检查结果。' }],
-  });
-  await seedAssessmentPaper(db, paperId, draft, ['storage']);
+  await seedAssessmentPaper(db, paperId, arithmeticDraft('手动批改'), ['storage']);
   const workbook = openWorkbook(db, await loadStudioTestModule('activity'));
   const [attempt] = (await workbook.submit(paperId, {
     requestId: 'manual-rubric-attempt', answers: { q1: '42' }, assessmentConsent: [],
   })).attempts;
   if (!attempt) throw new Error('Expected a manual rubric attempt');
   let requests = 0;
-  const provider = await startMockServer(async (_req, response) => {
+  await withGrader(async (_req, response) => {
     if (++requests === 1) await mutateFactAccess(db, attempt.id, { purpose: ['storage'], bumpEpoch: true });
     response.writeHead(503, { 'retry-after': '0' }).end();
-  });
-  const config = assessmentConfig('mangekyo-manual-retry-');
-  try {
-    const s = writeAssessmentSettings(config, provider.origin);
-    await expect(workbook.assess(paperId, attempt.id, {
-      questionId: 'q1', requestId: 'manual-rubric-score', route: routeOf(s),
-      providerBaseUrl: s.baseUrl, consent: 'send-question-answer-rubric',
-    })).rejects.toThrow();
+  }, async s => {
+    await expect(workbook.assess(paperId, attempt.id, manualRequest(s, 'q1', 'manual-rubric-score'))).rejects.toThrow();
     expect([requests, await activeDerivations(db, workbookRubricAssessmentType)]).toEqual([1, 0]);
-  } finally {
-    config.close();
-    await provider.close();
-  }
+  });
 });
 
-studioPgTest('MAN-279 同卷两题模型请求重叠，独立写回且不修改作答版本', async db => {
+async function manualPair(db: Db, key: string, title: string, prompts: [string, string], rubric: string) {
   const workbook = openWorkbook(db, await loadStudioTestModule('activity'));
   const paper = await workbook.save({
-    requestId: 'parallel-paper', title: '手动批改',
-    questions: ['6 × 7', '7 × 6'].map(prompt => ({ kind: 'rubric', prompt, rubric: '检查结果。' })),
+    requestId: key + '-paper', title, questions: prompts.map(prompt => ({ kind: 'rubric', prompt, rubric })),
   });
   const [attempt] = (await workbook.submit(paper.id, {
-    requestId: 'parallel-attempt', answers: { q1: '42', q2: '42' }, assessmentConsent: [],
+    requestId: key + '-attempt', answers: { q1: '42', q2: '42' }, assessmentConsent: [],
   })).attempts;
   if (!attempt) throw new Error('Expected a manual rubric attempt');
+  const grade = (s: Settings, question: string, request: string) =>
+    workbook.assess(paper.id, attempt.id, manualRequest(s, question, request));
+  return { workbook, paper, attempt, grade };
+}
+
+studioPgTest('MAN-279 同卷两题模型请求重叠，独立写回且不修改作答版本', async db => {
+  const { workbook, paper, attempt, grade } = await manualPair(db, 'parallel', '手动批改', ['6 × 7', '7 × 6'], '检查结果。');
   const barrier = Promise.withResolvers<boolean>();
   let requests = 0;
-  const provider = await startMockServer(async (_req, response) => {
+  await withGrader(async (_req, response) => {
     if (++requests === 2) barrier.resolve(true);
     await barrier.promise;
     sseDelta(response, okDelta());
-  });
-  const config = assessmentConfig('mangekyo-parallel-');
-  const timer = setTimeout(() => barrier.resolve(false), 5000);
-  try {
-    const s = writeAssessmentSettings(config, provider.origin);
-    await Promise.all(['q1', 'q2'].map(questionId => workbook.assess(paper.id, attempt.id, {
-      questionId, requestId: 'parallel-' + questionId, providerBaseUrl: s.baseUrl,
-      consent: 'send-question-answer-rubric', route: routeOf(s),
-    })));
+  }, async s => {
+    const timer = setTimeout(() => barrier.resolve(false), 5000);
+    try {
+      await Promise.all(['q1', 'q2'].map(q => grade(s, q, 'parallel-' + q)));
+    } finally {
+      clearTimeout(timer);
+      barrier.resolve(false);
+    }
     const [graded] = (await workbook.get(paper.id)).attempts;
     expect([await barrier.promise, requests, graded?.rev]).toEqual([true, 2, attempt.rev]);
     expect(graded?.assessments.map(a => [a.questionId, a.verdict]).sort())
       .toEqual([['q1', 'correct'], ['q2', 'correct']]);
-  } finally {
-    clearTimeout(timer);
-    barrier.resolve(false);
-    config.close();
-    await provider.close();
-  }
+  });
 });
 
 studioPgTest('MAN-562 只有明确拒单可换代，重试再次限流后重放仍复用原回执', async db => {
-  const workbook = openWorkbook(db, await loadStudioTestModule('activity'));
-  const paper = await workbook.save({
-    requestId: 'refusal-paper', title: '批改',
-    questions: ['计算', '验算'].map(prompt => ({ kind: 'rubric', prompt, rubric: '核对' })),
-  });
-  const { attempts: [attempt] } = await workbook.submit(paper.id, {
-    requestId: 'refusal-attempt', answers: { q1: '42', q2: '42' }, assessmentConsent: [],
-  });
+  const { grade } = await manualPair(db, 'refusal', '批改', ['计算', '验算'], '核对');
   let calls = 0;
-  const provider = await startMockServer((_, res) => {
+  await withGrader((_, res) => {
     calls++;
     if (calls <= 2) res.writeHead(429).end();
     else if (calls === 3) res.writeHead(503).end('insufficient_quota');
     else sseDelta(res, okDelta());
-  });
-  const config = assessmentConfig('rubric-refusal-');
-  try {
-    const s = writeAssessmentSettings(config, provider.origin);
-    const grade = (questionId: string, requestId: string) => workbook.assess(paper.id, attempt!.id, {
-      questionId, requestId, providerBaseUrl: s.baseUrl, consent: 'send-question-answer-rubric', route: routeOf(s),
-    });
+  }, async s => {
     for (const reqId of ['first-send', 'first-retry', 'first-retry', 'first-send']) {
-      await expect(grade('q1', reqId)).rejects.toMatchObject({ responseCode: 'grading_rate_limit' });
+      await expect(grade(s, 'q1', reqId)).rejects.toMatchObject({ responseCode: 'grading_rate_limit' });
     }
     for (const reqId of ['other-send', 'other-retry']) {
-      await expect(grade('q2', reqId)).rejects.toMatchObject({ responseCode: 'grading_unknown' });
+      await expect(grade(s, 'q2', reqId)).rejects.toMatchObject({ responseCode: 'grading_unknown' });
     }
-    expect((await grade('q1', 'last-retry')).attempts[0]?.assessments)
+    expect((await grade(s, 'q1', 'last-retry')).attempts[0]?.assessments)
       .toMatchObject([{ questionId: 'q1', verdict: 'correct' }]);
     expect(calls).toBe(4);
-  } finally {
-    config.close();
-    await provider.close();
-  }
+  });
 });
 
 studioPgTest('MAN-591 独立与关联作答仅确认后可重批，暂缓、换账号和收窄再授权均不重发', async db => {

@@ -27,7 +27,10 @@ export type SessionCard = {
   readonly mode: MemorizeTaskMode; readonly distractors?: readonly string[]; readonly backtrace?: readonly string[];
   readonly lapseStreak?: number; readonly implicitFireCount?: number; readonly opportunity?: string;
 };
-export type SessionRow = Omit<SessionCard, 'mode' | 'distractors'>;
+export type SessionRow = Omit<SessionCard, 'mode' | 'distractors'> & {
+  readonly selfCheck?: boolean;
+  readonly contexts?: readonly { readonly id: string; readonly sentence: string; readonly at: number }[];
+};
 export type VocabEncounterSchedule = {
   readonly key: string; readonly lang: 'en' | 'zh'; readonly level: 0 | 1 | 2 | 3 | 4;
   readonly dueDay: string; readonly lastOutcome: MemorizeOutcome; readonly updatedAt: string;
@@ -62,6 +65,9 @@ export const addDays = (day: string, count: number) =>
 /** 归并键：与 executor 侧 studyKey 同语义——en 小写、去标点符号空白；zh 去标点符号空白。 */
 export const vocabStudyKey = (lang: 'en' | 'zh', text: string) =>
   (lang === 'en' ? text.toLowerCase() : text).replace(/[\s\p{P}\p{S}]/gu, '');
+/** 词面用于定位和展示。不可变的词书内词条才是作答、排程和信念归属。 */
+export const vocabScheduleKey = ({ key, lang, deckId }: { key: string; lang: string; deckId?: string }) =>
+  deckId ? `deck:${deckId}:${lang}:${key}` : key;
 export const vocabEncounterType = 'learner.vocabEncounter';
 export const recordVocabEncounterCommand = 'learner.recordVocabEncounter';
 export type VocabEncounter = {

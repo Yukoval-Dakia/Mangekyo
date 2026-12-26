@@ -9,10 +9,11 @@ import {
   updateHandoutArtifactState,
 } from './classroom/handout.ts';
 import { transitionClassroom } from './classroom/transition.ts';
-import { activeClassroomStep, ClassroomConflict, classroomPrompt } from '../views/classroom.ts';
+import { activeClassroomStep, ClassroomConflict, classroomPrompt, emptyClassroomStart } from '../views/classroom.ts';
 import { readAuthorizedClassroom, type StudyTurnData } from '../views/classroom-command-read.ts';
 import {
   buildFallbackHandout,
+  buildHandoutFromDrafts,
   ClassroomValidationError,
   composeClassroomChatPrompt,
   type HandoutPatchOp,
@@ -193,6 +194,15 @@ export default defineCommand({
       case 'reprepare_handout': {
         if (snapshot.kind !== 'existing' || snapshot.rev !== parsed.expectedRev) throw new ClassroomConflict('课堂已更新，请刷新。');
         const { state, repreparedBlocks } = snapshot;
+        if (snapshot.failedStart && snapshot.generation === 'failed' && emptyClassroomStart(state)
+          && snapshot.origin.classroom?.mode === 'start' && repreparedBlocks?.length) {
+          const { pending: _pending, ...base } = state;
+          const handout = buildHandoutFromDrafts(repreparedBlocks, { source: snapshot.failedStart, presentFirst: true });
+          const data = await snapshot.bindConcepts(withHandout(base, {
+            ...handout, ...(snapshot.reading && { reading: snapshot.reading }),
+          }));
+          return [{ kind: 'correct', id: parsed.id, expectedRev: snapshot.rev, data }];
+        }
         if (state.status !== 'active' || state.pending || !state.handout || !repreparedBlocks?.length) {
           throw new ClassroomConflict('当前课堂无法重新准备讲义。');
         }

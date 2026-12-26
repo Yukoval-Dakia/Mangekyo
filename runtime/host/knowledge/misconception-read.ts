@@ -2,6 +2,7 @@ import { type ExternalSourceCheck, type FactId, type ReadContext, type ReadTrans
 import { readMisconceptions, type LearnerMisconceptions } from './misconceptions.ts';
 import { openObjectiveCitations } from '@mangekyo/module-companion/views/objective-evidence';
 import { type ExtractedUnderstanding } from '@mangekyo/module-companion/views/understanding';
+import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { hasRemoteExternalSource } from '../core/external-source-host.ts';
 import { purpose as teachingPurpose } from '../core/identity.ts';
 import { openFactWith } from './claim-evidence.ts';
@@ -9,7 +10,7 @@ import { openHypothesisObject } from './current-learning-object.ts';
 import { openUnderstandingCitations } from './understanding-read.ts';
 
 export const overviewSourceCheck = (check: ExternalSourceCheck): ExternalSourceCheck => async fact => {
-  if (hasRemoteExternalSource()) await check(fact);
+  if (fact.type === captureSourceType && hasRemoteExternalSource()) await check(fact);
 };
 
 export async function openUnderstandingEvidence(tx: ReadTransaction, data: ExtractedUnderstanding, check: ExternalSourceCheck) {

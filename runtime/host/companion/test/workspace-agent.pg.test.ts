@@ -8,10 +8,10 @@ import { createLearningTurnAdapter } from '@mangekyo/teaching/learning-tools';
 import { openQuestionForRelease, questionMetaDraftId } from '@mangekyo/module-content/views/question-state';
 import { misconceptionType } from '@mangekyo/module-learner/views/misconception';
 import { backfillCatalog, derivationId, readProposalById, storeSettledValue } from '@mangekyo/kernel/host-api';
-import { studioLearner, stableId, storageRead } from '../../core/identity.ts';
+import { intakeIdFor, studioLearner, stableId, storageRead } from '../../core/identity.ts';
 import { loadFlowDirectorySnapshot } from '../../core/record-flow.ts';
 import {
-  conceptId, fixture, id, linkSource, paperId, saveSource,
+  conceptId, fixture, id, linkSource, paperId, seedPaperAttempt, sourcedQuestion,
 } from '../../classroom-workbook/test/workbook-evidence.ts';
 import { readWorkbookDiagnosis } from '../../classroom-workbook/workbook-diagnosis.ts';
 import { externalSelectionFactId, externalSelectionWitness } from '@mangekyo/module-capture/views/external-selection';
@@ -25,11 +25,11 @@ import { saveBusAnnotation } from '../../knowledge/bus-surface.ts';
 import { encodePassageRef } from '../../knowledge/bus-passage-ref.ts';
 import { createLearnerContextAssembler } from '../../knowledge/learner-context.ts';
 import { openWorkspaceAccess } from '../workspace-access.ts';
-import { openWorkspaceTools, type WorkspaceWitness } from '../workspace-agent.ts';
+import { openWorkspaceTools, reopenWorkspaceBasis, type WorkspaceWitness } from '../workspace-agent.ts';
 import { authorizeAll, execLearningTool, maySendAll, openLearningTestTools } from './companion-test-helpers.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import {
-  displayPaperItems, mutateFactAccess, seedMemoryHold, seedStudioFacts, simpleQuestionAsset, studioPgTest,
+  lockedWrite, mutateFactAccess, seedMemoryHold, seedStudioFacts, simpleQuestionAsset, studioPgTest,
 } from './fixtures/studio-pg.ts';
 
 type Db = Parameters<Parameters<typeof studioPgTest>[1]>[0];
@@ -38,8 +38,23 @@ const wsTools = (db: Db, turn: string, opts: Partial<Parameters<typeof openWorks
 const readFact = (db: Db, fid: string) =>
   db.snapshot({ learner: studioLearner }, tx => storageRead(tx).fact(factId(fid), { mode: 'following' }));
 
+function intakeSource(materialId: string, title: string, text: string, excerpt = text) {
+  const grant = ['storage', 'teaching'];
+  const doc = intakeIdFor(factId(materialId));
+  return [
+    [materialId, 'activity.textMaterial', { title, text: excerpt }, grant],
+    [doc, 'activity.intakeDocument', {
+      materialId, title,
+      original: { name: 'long.txt', mediaType: 'text/plain', size: text.length, sha256: 'a'.repeat(64) },
+      extraction: { status: 'ok', method: 'utf8', text, error: null, warnings: [], pages: null,
+        truncated: false, characterCount: text.length },
+    }, grant],
+  ] as const;
+}
+
 studioPgTest('MAN-516 交卷、批改和重答分开，少了试卷权限只读本人提交', async db => {
-  const { host, workbook, firstAnswer, basisAnswer, submit, now } = await fixture(db);
+  const base = await fixture(db);
+  const { host, workbook, firstAnswer, submit, now } = base;
   const first = id('first'), retry = id('retry');
   const open = (target: string, deny?: string) => host.snapshot(async tx => {
     const witnesses = new Set<string>();
@@ -51,19 +66,34 @@ studioPgTest('MAN-516 交卷、批改和重答分开，少了试卷权限只读�
   await firstAnswer();
   expect((await open(first)).data).toBeUndefined();
   await workbook.setTeaching(paperId, first, { paperRev: 1, attemptRev: 1, enabled: true });
+  const question = { id: 'q1', answerRole: 'learner_submission', referenceAnswer: 'unavailable' };
   const original = {
     id: first, lens: 'diagnose', submittedAt: now,
-    questions: [{ id: 'q1', answerRole: 'learner_submission', answer: '1', independence: 'independent',
+    questions: [{ ...question, answer: '1', independence: 'independent',
       assessment: { verdict: 'incorrect', source: 'submission_feedback' } }],
   };
   expect((await open(first)).data).toMatchObject(original);
   await submit('retry', paperId, '2', new Date(Date.parse(now) + 1000).toISOString());
   await workbook.setTeaching(paperId, retry, { paperRev: 2, attemptRev: 1, enabled: true });
-  expect((await open(retry)).data).toMatchObject({
-    id: retry, questions: [{ answer: '2', answerRole: 'learner_submission', independence: 'unknown',
-      assessment: { verdict: 'correct' } }],
-  });
+  const corrected = {
+    id: retry, questions: [{ ...question, answer: '2', independence: 'unknown', assessment: { verdict: 'correct' } }],
+  };
+  expect((await open(retry)).data).toMatchObject(corrected);
   expect((await open(first)).data).toMatchObject(original);
+  const seen: WorkspaceWitness[] = [];
+  const diagnosis = wsTools(db, id('paired-review'), { track: w => seen.push(w) });
+  const pair = JSON.parse(await diagnosis.execute('open_learning', { refs: [first, retry], lens: 'diagnose' }, 1));
+  expect(pair).toMatchObject({ ok: true, items: [original, corrected] });
+  expect(seen.length).toBeLessThanOrEqual(40);
+  expect(seen.map(w => w.id)).toEqual(expect.arrayContaining([conceptId, first, retry, paperId]));
+  await host.snapshot(tx => reopenWorkspaceBasis(host, tx, [...seen, ...seen], maySendAll));
+  await expect(host.snapshot(tx =>
+    reopenWorkspaceBasis(host, tx, seen, f => f.ref.id !== conceptId))).rejects.toThrow();
+  const [capture] = await loadStudioTestModules('capture');
+  const access = openWorkspaceAccess(db, base.activity, base.content, capture, base.plan);
+  expect(await access.record(first, new URLSearchParams())).toMatchObject({
+    id: first, reviewPaperId: paperId, occurredAt: now,
+  });
   const { data, witnesses } = await open(first, paperId);
   expect([witnesses, data]).toMatchObject([new Set([first]), {
     scope: 'submission_only', answerRole: 'learner_submission',
@@ -72,26 +102,44 @@ studioPgTest('MAN-516 交卷、批改和重答分开，少了试卷权限只读�
   expect(data).not.toHaveProperty('questions');
   expect(data && 'content' in data && JSON.parse(data.content)).toEqual({ q1: '1' });
   expect((await open(first, first)).data).toBeUndefined();
+  const denied = (key: string, deny: string, tracked = new Set<string>()) => {
+    const tools = wsTools(db, id(key), { maySend: f => f.ref.id !== deny, track: w => tracked.add(w.id) });
+    return async (name: string, args: Record<string, unknown>, step: number) =>
+      JSON.parse(await tools.execute(name, args, step));
+  };
   const tracked = new Set<string>();
-  const tools = wsTools(db, id('denied-paper'), {
-    maySend: f => f.ref.id !== paperId, track: w => tracked.add(w.id),
-  });
-  expect([JSON.parse(await tools.execute('read_workspace', { id: first }, 1)), tracked])
-    .toEqual([data, new Set([first])]);
-  expect(JSON.parse(await tools.execute('search_workspace', { kind: 'attempt' }, 2)).results)
-    .toContainEqual(expect.objectContaining({ id: first, excerpt: '' }));
-  expect(JSON.parse(await tools.execute('search_workspace', { kind: 'attempt', query: '解方程' }, 3)).results).toEqual([]);
+  const withoutPaper = denied('denied-paper', paperId, tracked);
+  expect([await withoutPaper('read_workspace', { id: first }, 1), tracked]).toEqual([data, new Set([first])]);
+  const search = { kind: 'attempt' };
+  const hidden = (id: string) => expect.objectContaining({ id, excerpt: '' });
+  expect((await withoutPaper('search_workspace', search, 2)).results).toContainEqual(hidden(first));
+  expect((await withoutPaper('search_workspace', { ...search, query: '解方程' }, 3)).results).toEqual([]);
+  const basisAnswer = async (suffix = '') => {
+    const material = id('basis-material' + suffix);
+    const sources = intakeSource(material, base.paper.title, base.question.prompt);
+    await seedStudioFacts(db, sources);
+    const { item } = await sourcedQuestion(base, 'intake-question' + suffix);
+    const intakeBasis = sources.map(([id, type]) => ({ id, type, rev: 1, epoch: '0' }));
+    const { paper, attempt } = await seedPaperAttempt(base, {
+      materialId: material, expectedIntakeRev: 1,
+      paperKey: 'basis-paper' + suffix, attemptKey: 'basis-attempt' + suffix, display: ['q1'], grant: true,
+      questions: [{ ...item, intakeBasis }],
+    });
+    return { paper, material, attempt };
+  };
   const { material, attempt } = await basisAnswer();
-  const basisTools = wsTools(db, id('denied-material'), { maySend: f => f.ref.id !== material });
-  expect(JSON.parse(await basisTools.execute('read_workspace', { id: attempt }, 1)))
-    .toMatchObject({ scope: 'submission_only', id: attempt, content: JSON.stringify({ q1: '1' }) });
-  expect(JSON.parse(await basisTools.execute('open_learning', { refs: [attempt] }, 2)))
-    .toMatchObject({ ok: true, items: [{ id: attempt, scope: 'submission_only' }] });
-  expect(JSON.parse(await basisTools.execute('search_workspace', { kind: 'attempt' }, 3)).results)
-    .toContainEqual(expect.objectContaining({ id: attempt, excerpt: '' }));
-  const { material: deniedMat, attempt: flowAtt } = await basisAnswer(true, '-flow');
-  const flowTools = wsTools(db, id('denied-flow'), { maySend: f => f.ref.id !== deniedMat });
-  expect(JSON.parse(await flowTools.execute('open_learning', { refs: [flowAtt, conceptId] }, 1)))
+  const limited = { scope: 'submission_only', id: attempt };
+  for (const [key, source] of [['denied-material', material], ['denied-document', intakeIdFor(material)]] as const) {
+    const read = denied(key, source);
+    expect(await read('read_workspace', { id: attempt }, 1))
+      .toMatchObject({ ...limited, content: JSON.stringify({ q1: '1' }) });
+    expect(await read('open_learning', { refs: [attempt] }, 2)).toMatchObject({ ok: true, items: [limited] });
+    expect((await read('search_workspace', search, 3)).results).toContainEqual(hidden(attempt));
+  }
+  const { material: deniedMat, attempt: flowAtt, paper } = await basisAnswer('-flow');
+  await mutateFactAccess(db, paper, { purpose: ['storage'], bumpEpoch: true });
+  const flow = denied('denied-flow', deniedMat);
+  expect(await flow('open_learning', { refs: [flowAtt, conceptId] }, 1))
     .toMatchObject({ ok: false, code: 'basis_stale' });
 });
 
@@ -132,6 +180,10 @@ studioPgTest('replays only a stored standalone interaction on the first record p
     expect(await access.record(fid, new URLSearchParams('offset=1'))).not.toHaveProperty('interaction');
   }
 });
+
+function block(id: string, parentId: string | null = null, text = id) {
+  return { id, parentId, body: { kind: 'text', text } };
+}
 
 studioPgTest('reopens authorized workspace versions and searches directed knowledge links in PostgreSQL', async db => {
   const body = '画出已知两段🧭：计时，再计时';
@@ -378,10 +430,7 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
 
   const source = stableId('m628-page-1');
   await seedStudioFacts(db, [[source, 'content.textbookPage', {
-    title: '原文', basis: [], blocks: [
-      { id: 'p1', parentId: null, body: { kind: 'text', text: '关键句。' } },
-      { id: 'p2', parentId: null, body: { kind: 'text', text: '第二段。' } },
-    ],
+    title: '原文', basis: [], blocks: [block('p1', null, '关键句。'), block('p2', null, '第二段。')],
   }, ['storage', 'teaching']]]);
   const refFor = (sourceId: string, rev = 1, block = 'p1') =>
     encodePassageRef({ v: 1, id: factId(sourceId), rev: rev as Revision, g: 'block', b: block });
@@ -432,8 +481,7 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
     [selId, 'capture.externalSelection', { ...sel, id: sel.id, selectionEpoch: '1' }, ['storage']],
   ]);
   await mSend(captureSourceCommand, 'm628-ext-ingest', ingest as never, 'storage');
-  const extAnn = await annotate('m628-ext-ann', ingest.id,
-    encodePassageRef({ v: 1, id: factId(ingest.id), rev: 1 as Revision, g: 'block', b: blockId }), '外部批注');
+  const extAnn = await annotate('m628-ext-ann', ingest.id, refFor(ingest.id, 1, blockId), '外部批注');
   await access.setTeaching(extAnn, { expectedRev: 1, enabled: true });
   const extTool = (recipient: string) =>
     mkTools(stableId('m628-ext', recipient), { maySend: externalSourceRecipient(recipient) });
@@ -450,24 +498,17 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
   const spoilerId = stableId('m628-spoiler'), badId = factId(stableId('m628-bad-ann'));
   const nowIso = new Date().toISOString();
   const matId = stableId('m628-material');
-  const intakeId = factId(stableId('intake-document', matId));
   const longText = `${'前'.repeat(5000)}关键尾部${'后'.repeat(100)}`;
   await seedStudioFacts(db, [
     [spoilerId, 'content.textbookPage', {
-      title: '剧透原文', basis: [], blocks: [{ id: 'answer', parentId: null, body: { kind: 'text', text: '禁止剧透摘录' } }],
+      title: '剧透原文', basis: [], blocks: [block('answer', null, '禁止剧透摘录')],
     }, ['storage', 'teaching']],
     [badId, 'activity.passageAnnotation', {
       annotationId: badId, sourceId: spoilerId, requestId: 'm628-bad-1', kind: 'note',
       ref: refFor(spoilerId, 1, 'answer'), rev: 1, anchor: { quote: '禁止剧透摘录' }, createdAt: nowIso, updatedAt: nowIso,
       note: '剧透批注', basis: [{ id: spoilerId, rev: 1, epoch: '0' }],
     }, ['storage', 'teaching']],
-    [matId, 'activity.textMaterial', { title: '长材料', text: '短材料' }, ['storage', 'teaching']],
-    [intakeId, 'activity.intakeDocument', {
-      materialId: matId, title: '长材料',
-      original: { name: 'long.txt', mediaType: 'text/plain', size: longText.length, sha256: 'a'.repeat(64) },
-      extraction: { status: 'ok', method: 'utf8', text: longText, error: null, warnings: [], pages: null,
-        truncated: false, characterCount: longText.length },
-    }, ['storage', 'teaching']],
+    ...intakeSource(matId, '长材料', longText, '短材料'),
   ]);
   const badOpen = await mRun(mTools, 'open_learning', { refs: badId });
   expect([badOpen.ok, JSON.stringify(badOpen).includes('禁止剧透摘录'), JSON.stringify(badOpen).includes('剧透批注')])
@@ -503,7 +544,7 @@ studioPgTest('MAN-568 点名笔记直达通道按本轮原话返回 namedPages',
   await seedStudioFacts(db, [
     [pageId, 'content.textbookPage', {
       title, archived: true, basis: [], tags: [],
-      blocks: [{ id: 'b', parentId: null, body: { kind: 'text', text: '月相与潮汐' } }],
+      blocks: [block('b', null, '月相与潮汐')],
     }, ['storage', 'teaching']],
     [turnId, 'activity.studyTurn', {
       sessionId: turnId, caseId: 'companion', parentId: null, answer: `请打开「${title}」`, memoryVersion: 1,
@@ -517,24 +558,32 @@ studioPgTest('MAN-568 点名笔记直达通道按本轮原话返回 namedPages',
     .toMatchObject({ ok: true, items: [expect.objectContaining({ id: pageId, title })] });
 });
 
+async function pageBasis(db: Db, key: string, title: string, blockId: string, text: string) {
+  const source = stableId(key);
+  await seedStudioFacts(db, [[source, 'content.asset', {
+    kind: 'concept', title, blocks: [block(blockId, null, text)],
+  }, ['storage', 'teaching']]]);
+  return [{ id: source, rev: 1, epoch: '0', type: 'content.asset' }];
+}
+
+function draftWitnesses(target?: string) {
+  const pins: WorkspaceWitness[] = [];
+  return {
+    track(w: WorkspaceWitness) { if (target === undefined || w.id === target) pins.push(w); },
+    draftBasis: () => pins.map(w => ({ id: factId(w.id), rev: w.rev, epoch: w.epoch as Tick })),
+  };
+}
+
 studioPgTest('MAN-629 通过模型目录保存题面和教材，固定版本修订并保留本人原稿', async db => {
   const turn = stableId('man629');
-  const source = stableId('man629-source');
-  await seedStudioFacts(db, [[source, 'content.asset', {
-    kind: 'concept', title: '测量', blocks: [{ id: 'measure', parentId: null, body: { kind: 'text', text: '长度与宽度' } }],
-  }, ['storage', 'teaching']]]);
-  const pins: WorkspaceWitness[] = [];
   const workspace = wsTools(db, turn, {
-    narrowSaves: true, track: w => pins.push(w),
-    pageBasis: [{ id: source, rev: 1, epoch: '0', type: 'content.asset' }],
-    draftBasis: () => pins.map(w => ({ id: factId(w.id), rev: w.rev, epoch: w.epoch as Tick })),
+    narrowSaves: true, ...draftWitnesses(),
+    pageBasis: await pageBasis(db, 'man629-source', '测量', 'measure', '长度与宽度'),
   });
   const { registry, execute } = createLearningTurnAdapter(openLearningTestTools(db, turn, { workspace }), 'local');
   const q = 'save_question';
   const page = 'save_page';
   const base = { title: '量尺', prompt: '求长度。' };
-  const block = (bid: string, parentId: string | null = null) =>
-    ({ id: bid, parentId, body: { kind: 'text', text: bid } });
   const blocks = [block('one'), block('child', 'one'), block('two')];
   const calls = [
     ['find_tools', { query: q }], [q, base], ['find_tools', { query: page }], [page, { title: '讲义', blocks }],
@@ -700,7 +749,6 @@ studioPgTest('MAN-629 暂缓继承的题源或题解来源后，修订及已有�
       });
     }
     const holdId = stableId(kind, 'hold');
-    const pins: WorkspaceWitness[] = [];
     let interrupt = false;
     const tools = wsTools(db, stableId(kind, 'revision'), {
       async authorize(tx) {
@@ -710,8 +758,7 @@ studioPgTest('MAN-629 暂缓继承的题源或题解来源后，修订及已有�
         await storageRead(tx).fact(factId(fid), { mode: 'following' });
         await seedMemoryHold(db, holdId, source);
       },
-      track: w => { if (w.id === fid) pins.push(w); },
-      draftBasis: () => pins.map(w => ({ id: factId(w.id), rev: w.rev, epoch: w.epoch as Tick })),
+      ...draftWitnesses(fid),
     });
     expect(JSON.parse(await tools.execute('open_learning', { refs: fid }, 1)).items)
       .toMatchObject([{ id: fid, rev: 1 }]);
@@ -740,18 +787,11 @@ studioPgTest('MAN-629 定位编辑保护锚点和整棵子树，按提议顺序�
   const textbook = openTextbook(db, content, { async onFactsChanged() {} });
   await using http = await startStudioHttp(db, { textbook });
   const api = studioJsonApi(http.origin);
-  const source = stableId('sticky-source');
-  await seedStudioFacts(db, [[source, 'content.asset', {
-    kind: 'concept', title: '定位',
-    blocks: [{ id: 'sticky-basis', parentId: null, body: { kind: 'text', text: '定位编辑' } }],
-  }, ['storage', 'teaching']]]);
   const tools = wsTools(db, stableId('sticky'), {
-    pageBasis: [{ id: source, rev: 1, epoch: '0', type: 'content.asset' }],
+    pageBasis: await pageBasis(db, 'sticky-source', '定位', 'sticky-basis', '定位编辑'),
   });
   let step = 0;
   const save = async (args: Record<string, unknown>) => JSON.parse(await tools.execute('save_page', args, ++step));
-  const block = (bid: string, parentId: string | null = null, text = bid) =>
-    ({ id: bid, parentId, body: { kind: 'text', text } });
   const blocks = [block('box'), block('child', 'box'), block('note', 'child', '[pin:A]'), block('free')];
   const { ref } = await save({ title: 'P', blocks });
   const patch = (...p: object[]) => save({ ref, expected_rev: 1, patch: p });
@@ -780,47 +820,45 @@ studioPgTest('MAN-629 定位编辑保护锚点和整棵子树，按提议顺序�
 
 studioPgTest('MAN-643 open_learning 有界目录在覆盖与账本回退下保留推导见证与跨题库轨迹', async db => {
   const ctx = await fixture(db);
-  const { send, workbook, savePaper, submit, question, now } = ctx;
-  const [q1, q2] = [await saveSource(send, '移项源题一', 'k643-q1'), await saveSource(send, '移项源题二', 'k643-q2')];
-  await linkSource(send, q1, 'k643-e1');
-  await linkSource(send, q2, 'k643-e2');
-  const e2 = id('k643-e2'), p1 = id('k643-p1'), p2 = id('k643-p2');
-  const a1 = id('k643-a1'), a2 = id('k643-a2'), studyRec = id('k643-rec');
+  const { send, now } = ctx;
   const t1 = new Date(Date.parse(now) - 60_000).toISOString();
-  for (const [pk, pid, ak, aid, src, prompt, ans, at] of [
-    ['k643-p1', p1, 'k643-a1', a1, q1, '移项源题一', '1', t1],
-    ['k643-p2', p2, 'k643-a2', a2, q2, '移项源题二', '2', now],
-  ] as const) {
-    await savePaper(pk, pid, [{ ...question, prompt, conceptIds: [], sourceQuestionRef: { id: src.id, rev: 1 } }]);
-    await displayPaperItems(workbook, pid, 1, ['q1']);
-    await submit(ak, pid, ans, at);
-    await workbook.setTeaching(pid, aid, { paperRev: 1, attemptRev: 1, enabled: true });
-  }
+  const studyRec = id('k643-rec'), e2 = id('k643-e2'), a1 = id('k643-a1');
+  const first = await sourcedQuestion(ctx, 'k643-q1', '移项源题一');
+  const { source: q2, item } = await sourcedQuestion(ctx, 'k643-q2', '移项源题二');
+  await linkSource(send, first.source, 'k643-e1');
+  await linkSource(send, q2, 'k643-e2');
+  for (const [index, q, answer, submittedAt] of [[1, first.item, '1', t1], [2, item, '2', now]] as const)
+    await seedPaperAttempt(ctx, {
+      paperKey: 'k643-p' + index, attemptKey: 'k643-a' + index, display: ['q1'], answer, submittedAt, grant: true,
+      questions: [{ ...q, conceptIds: [] }],
+    });
   await seedStudioFacts(db, [
     [studyRec, 'activity.studyRecord', { submittedAt: t1, minutes: 10 }, ['storage', 'teaching']],
   ]);
-  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => storeSettledValue(tx, tick, {
-    kind: 'publish', id: derivationId(id('k643-fc')), previous: null, key: conceptId,
-    slotType: 'predict.forecast', deriver: 'cognition', scope: { conceptId },
-    value: {
-      method: { id: 'cognition', version: '6.1' },
-      input: {
-        target: { condition: 'same-item', dimensions: { kcId: conceptId } },
-        observedThrough: tick, window: { requestedAt: now },
-        observations: [{
-          submission: { id: studyRec, rev: 1 }, submittedAt: t1, admittedAt: tick,
-          result: 'correct', exposure: { kind: 'independent' }, dimensions: { kcId: conceptId },
-        }],
-      },
-      estimate: { kind: 'probabilistic', probability: 0.85, masteryProb: 0.85, controlState: { n_indep: 1 } },
-    },
+  const publish = (tx: Parameters<typeof storeSettledValue>[0], tick: Tick, key: string, inputs: readonly string[],
+    forecast?: Parameters<typeof storeSettledValue>[2]['value']) => storeSettledValue(tx, tick, {
+    kind: 'publish', id: derivationId(id(key)), previous: null, deriver: 'cognition', scope: { conceptId },
+    ...(forecast === undefined ? { slotType: 'learner.cognition', key, value: {} }
+      : { slotType: 'predict.forecast', key: conceptId, value: forecast }),
     manifest: {
       version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
-      inputs: [conceptId, studyRec].map(fid => ({
-        kind: 'fact' as const, id: fid, rev: 1 as Revision, mode: 'pinned' as const, accessEpoch: '0' as Tick,
+      inputs: inputs.map(fid => ({
+        kind: 'fact', id: factId(fid), rev: 1 as Revision, mode: 'pinned', accessEpoch: '0' as Tick,
       })),
     },
-  }, { onSlotChanged: async () => {} })));
+  }, { onSlotChanged: async () => {} });
+  await lockedWrite(db, (tx, tick) => publish(tx, tick, 'k643-fc', [conceptId, studyRec], {
+    method: { id: 'cognition', version: '6.1' },
+    input: {
+      target: { condition: 'same-item', dimensions: { kcId: conceptId } },
+      observedThrough: tick, window: { requestedAt: now },
+      observations: [{
+        submission: { id: studyRec, rev: 1 }, submittedAt: t1, admittedAt: tick,
+        result: 'correct', exposure: { kind: 'independent' }, dimensions: { kcId: conceptId },
+      }],
+    },
+    estimate: { kind: 'probabilistic', probability: 0.85, masteryProb: 0.85, controlState: { n_indep: 1 } },
+  }));
   const runChecks = async (tag: string) => {
     const tracked = new Set<string>();
     const open = (args: Record<string, unknown>, step: number, deny?: string) =>
@@ -851,23 +889,10 @@ studioPgTest('MAN-643 open_learning 有界目录在覆盖与账本回退下保�
     [miscId, misconceptionType, { conceptId, source: { id: a1, rev: 1 }, itemId: 'q1', summary: '符号错' },
       ['storage', 'teaching']],
   ]);
-  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-    for (const [key, inputIds] of [
-      ['k643-edge-deriv', [e2, q2.id, conceptId]], ['k643-misc-deriv', [miscId]],
-    ] as const) {
-      await storeSettledValue(tx, tick, {
-        kind: 'publish', id: derivationId(id(key)), previous: null, key, slotType: 'learner.cognition',
-        deriver: 'cognition', scope: { conceptId }, value: {},
-        manifest: {
-          version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
-          inputs: inputIds.map(fid => ({
-            kind: 'fact' as const, id: factId(fid), rev: 1 as Revision,
-            mode: 'pinned' as const, accessEpoch: '0' as Tick,
-          })),
-        },
-      }, { onSlotChanged: async () => {} });
-    }
-  }));
+  await lockedWrite(db, async (tx, tick) => {
+    await publish(tx, tick, 'k643-edge-deriv', [e2, q2.id, conceptId]);
+    await publish(tx, tick, 'k643-misc-deriv', [miscId]);
+  });
   const loadExtra = (holds: readonly string[]) => ctx.host.snapshot(tx => loadFlowDirectorySnapshot(tx, {
     purpose: 'teaching', directory: { records: [isoId] },
     includeDerivations: ['learner.cognition'], questionLinkHolds: new Set(holds),

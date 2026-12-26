@@ -12,6 +12,7 @@ import { classroomFact, classroomType } from '@mangekyo/module-activity/views/cl
 import { sourceReference } from '@mangekyo/module-activity/views/source-values';
 import { isInt32Revision, tryOr } from '@mangekyo/module-activity/views/validation';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
+import { readQuestionState } from '@mangekyo/module-content/views/question-state';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { locateQuoteInBlocks } from '@mangekyo/module-capture/views/passage-location';
@@ -34,6 +35,9 @@ import {
 } from '@mangekyo/module-content/views/knowledge-edge';
 import type { QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
+import { campaignArcType, normalizeCampaignArcPhase, resolveCampaignArc } from '@mangekyo/module-plan/views/campaign-arc';
+import { planRuleType } from '@mangekyo/module-plan/views/rules';
+import { extractStrategicStateFromFacts } from '@mangekyo/module-plan/views/strategic-alignment';
 import { arr as toList, ERROR_STAGE_META, rec as objVal, str as trimmed } from '@mangekyo/module-learner/views/mastery';
 import { createExternalSourceReader } from '../core/external-source-host.ts';
 import { studioHost, ulidExact } from '../core/identity.ts';
@@ -351,10 +355,20 @@ export async function readReadingAids(
       };
       const readBridge = async (targets: readonly FactId[]): Promise<MasteredTransferBridge | null> => {
         const bridges = await edges(
-          ['shares_motif', 'related_to', 'contrasts_with'], 'either', targets,
+          ['shares_motif'], 'either', targets,
           ({ from, to, verification }) => Boolean(verification) && from.kind === 'concept' && to.kind === 'concept' &&
             !from.blockId && !to.blockId && targets.includes(from.sourceUse.id) !== targets.includes(to.sourceUse.id),
         );
+        if (!bridges.length) return null;
+        const asOf = new Date().toISOString();
+        const planning = await readObjectCatalog(tx, {
+          types: [campaignArcType, planRuleType], purpose: 'storage', order: 'changed_desc',
+        });
+        const { exams, manualOverride } = extractStrategicStateFromFacts(
+          planning.map(({ id, type, data }) => ({ id, type, data: objVal(data) })), [],
+        );
+        if (resolveCampaignArc({ now: asOf, exams, manualOverride: normalizeCampaignArcPhase(manualOverride) }).policy.calmShield)
+          return null;
         const pairs = bridges.map(({ fact, edge }) => {
           const target = targets.includes(edge.to.sourceUse.id) ? edge.to : edge.from;
           return { edgeId: fact.ref.id, edge, target: target.sourceUse, source: otherEp(edge, target.sourceUse.id).sourceUse };
@@ -362,8 +376,10 @@ export async function readReadingAids(
         const ids = [...new Set(pairs.map(pair => pair.source.id))];
         const links = await targetLinksFor(ids);
         if (!links.length) return null;
-        const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(tx, read, links, unavailableAid);
-        const asOf = new Date().toISOString();
+        const { attempts, incompleteConceptIds, windowTruncated } = await readConceptAttemptEvidence(tx, read, links, unavailableAid, {
+          purpose: 'teaching', concepts: new Set(ids),
+        });
+        if (windowTruncated) return null;
         const latest = latestReadingEvidence(attempts, new Set(ids), asOf);
         if (!latest.size) return null;
         const retention = await readAuthorizedRetention(tx, { callerPurpose: 'teaching', maySend: () => true }, async fact =>
@@ -388,6 +404,8 @@ export async function readReadingAids(
             read.fact(hit.questionId, { mode: 'pinned', rev: hit.questionRev }).catch(quietAid),
           ]);
           if (src?.ref.rev !== source.rev || tgt?.ref.rev !== target.rev || submission?.type !== hit.submission.type || !question) continue;
+          const status = await readQuestionState(read, hit.questionId).catch(quietAid);
+          if (!status || status.state.restrictions.length) continue;
           const prompt = extractPassageBlocks(question).find(b => b.id === objVal(question.value).promptBlockId);
           if (!prompt) continue;
           const span = locateQuoteInBlocks([prompt], { start: 0, end: prompt.text.length, granularity: 'passage', occurrenceIndex: 0 });
@@ -395,7 +413,8 @@ export async function readReadingAids(
           const ref = encodePassageRef(passagePayloadFromProjection(hit.questionId, hit.questionRev, span));
           if (!decodePassageRef(ref)) continue;
           candidates.push({
-            edgeId, edgeKind: edge.kind, sharedSkeleton: edge.motifBridge?.sharedSkeleton ?? edge.scope,
+            edgeId, edgeKind: edge.kind, sharedSkeleton: edge.motifBridge?.sharedSkeleton,
+            analogyBreakdown: edge.motifBridge?.analogyBreakdown,
             motifDisciplines: edge.motifBridge?.disciplines,
             sourceConceptId: source.id, sourceTitle: projectBusContent(src).title, sourceDiscipline: bridgeDiscipline(src),
             targetConceptId: target.id, targetTitle: projectBusContent(tgt).title, targetDiscipline: bridgeDiscipline(tgt),
@@ -549,18 +568,22 @@ export async function readReadingAids(
       const ids = [...relations.keys()];
       const bridgeTargets = introId ? [introId] : [...concepts.keys()];
       const masteredBridge = selection || !bridgeTargets.length ? null : await readBridge(bridgeTargets);
-      const links = await targetLinksFor(ids);
-      if (!links.length) {
+      if (!ids.length) {
         if (selection?.mode === 'ambient') return ambientDetail();
         if (selection?.mode === 'comparison') return { comparison, prerequisites: [], ambientBacklinks: ambientBacklinks() };
         return { comparison, prerequisites: [], masteredBridge, ambientBacklinks: ambientBacklinks() };
       }
 
-      const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(tx, read, links, unavailableAid);
+      // 卷面直绑也能独立归因，题库边仅补充题源。
+      const links = await targetLinksFor(ids);
+      const { attempts, incompleteConceptIds, windowTruncated } = await readConceptAttemptEvidence(tx, read, links, unavailableAid, {
+        purpose: 'teaching', concepts: new Set(ids),
+      });
       const asOf = new Date().toISOString();
       await appendPrerequisiteSteps(tx, allowed, read, origin, blockId, echoes, attempts, stepPaths);
       if (selection?.mode === 'ambient') return ambientDetail();
       if (selection?.mode === 'comparison') return { comparison, prerequisites: [], ambientBacklinks: ambientBacklinks() };
+      if (windowTruncated) return { comparison, prerequisites: [], masteredBridge, ambientBacklinks: ambientBacklinks() };
       const mastery = projectBatchConceptMastery({ asOf, conceptIds: ids, attempts, incompleteConceptIds });
       const eligible = ids.filter(cid => mastery.get(cid)?.status === 'fragile' || mastery.get(cid)?.status === 'fading');
       if (!eligible.length) return { comparison, prerequisites: [], masteredBridge, ambientBacklinks: ambientBacklinks() };

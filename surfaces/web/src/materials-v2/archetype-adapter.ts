@@ -65,8 +65,13 @@ export function normalizeBankQuestions(rawQuestions: readonly RawBankQuestion[] 
       status,
       statusLabel: BANK_STATUS_LABELS[status],
       ...(verificationSummary ? { verificationSummary } : {}),
-      canPractice: status === 'release_ready',
-      teachingAuthorized: q.teachingAuthorized !== false,
+      canPractice: q.teachingAuthorized === true && !q.sourceTeachingRequired && (status === 'release_ready' ||
+        (q.practiceReady === true && q.verificationStatus === 'unverified_ai' &&
+          (status === 'draft' || status === 'needs_verification'))),
+      ...(q.verificationStatus === 'rejected' && { rejected: true }),
+      ...(q.sourceTeachingRequired === true && { sourceTeachingRequired: true }),
+      ...(typeof q.sourceMaterialId === 'string' && q.sourceMaterialId && { sourceMaterialId: q.sourceMaterialId }),
+      teachingAuthorized: q.teachingAuthorized === true,
       ...(exposureCount && { exposureCount }),
       ...(typeof q.mastery === 'string' ? { mastery: toMastery(q.mastery) } : {}),
       ...(sourceLabel ? { sourceLabel } : {}),

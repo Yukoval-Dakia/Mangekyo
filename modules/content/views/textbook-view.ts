@@ -184,11 +184,12 @@ export function parseProposalBlockSelection(blockIds: unknown): string[] {
 
 export function projectTextbookProposalView<Base extends { readonly rev: number }, Item>(
   proposal: { readonly id: string; readonly state: string }, base: Base, items: Item,
-  currentRev: number, receipt: CommandReceipt | undefined, undoToken: string, rebaseable = false,
+  currentRev: number, receipt: CommandReceipt | undefined, undoToken: string, rebaseable = false, reverted = false,
 ) {
   const written = receipt?.wrote[0];
   const blockIds = isPlainObject(receipt?.output) && Array.isArray(receipt.output.selection) ? receipt.output.selection as readonly string[] : [];
-  const status = proposal.state === 'confirmed' ? 'applied' : proposal.state === 'rejected' ? 'rejected'
+  const status = proposal.state === 'confirmed' ? (reverted ? 'reverted' : 'applied') : proposal.state === 'rejected' ? 'rejected'
     : proposal.state === 'conflict' || (currentRev !== base.rev && !rebaseable) ? 'conflict' : 'proposed';
-  return { proposalId: proposal.id, status, base, items, blockIds, result: written ? { id: written.id, rev: written.rev, undo_token: undoToken } : null };
+  const result = written ? { id: written.id, rev: written.rev, ...(!reverted && { undo_token: undoToken }) } : null;
+  return { proposalId: proposal.id, status, base, items, blockIds, result };
 }

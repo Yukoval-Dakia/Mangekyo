@@ -157,6 +157,7 @@ function NoteEditor({
   const [showMeta, setShowMeta] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const [selection, setPreview] = useState<OrganizerNoteVersion | null>(null);
+  const [resolution, setResolution] = useState<{ note: OrganizerNote; load: boolean } | null>(null);
   // A refresh replaces version objects. A confirmation belongs to the exact snapshot shown.
   const preview = selection && note?.versions.includes(selection) ? selection : null;
   const [sending, setSending] = useState(false);
@@ -224,7 +225,7 @@ function NoteEditor({
   }
 
   async function write(version?: OrganizerNoteVersion) {
-    if (busy || writing.current) return;
+    if (busy || writing.current || (note && note.rev !== expectedRev)) return;
     if (!storage.current()) {
       setMessage('');
       report('删除记录已变化或无法核实，请刷新后再操作。');
@@ -391,17 +392,40 @@ function NoteEditor({
     </Disclosure>
   );
 
-  const updateBanner = note && note.rev !== expectedRev && (
-    <Banner
-      tone="amber"
-      action={
-        <button className="text-button" disabled={busy} onClick={() => edit({ base: note.rev })}>
-          已核对，以最新内容继续修改
-        </button>
-      }
-    >
-      原笔记已有更新。你的草稿仍在下面，请在历史记录里核对新内容。
-    </Banner>
+  const conflict = note && note.rev !== expectedRev;
+  const updateBanner = conflict && note && (
+    <div className="organizer-history-preview">
+      <Banner tone="amber">笔记已更新。可以继续改本地稿，核对新版后再保存。</Banner>
+      <h3>最新第 {note.rev} 版 · {note.title}</h3>
+      <p>{note.source?.title ?? '独立笔记'}</p>
+      <p className="organizer-plain">{note.markdown}</p>
+      <h3>本地稿 · {title || deriveNoteTitle(markdown)}</h3>
+      <p>{linkedMaterial?.title ?? '独立笔记'}</p>
+      <p className="organizer-plain">{markdown}</p>
+      <div className="organizer-note-actions">
+        <button type="button" className="text-button" disabled={busy}
+          onClick={() => setResolution({ note, load: true })}>载入新版</button>
+        <button type="button" className="tonal-button" disabled={busy}
+          onClick={() => setResolution({ note, load: false })}>保留本地稿，手动合并</button>
+      </div>
+      {resolution?.note === note && (
+        <DialogHost open title={resolution.load ? '舍弃本地修改？' : '已核对新版？'}
+          onClose={() => setResolution(null)} footer={
+            <div className="organizer-note-actions">
+              <button type="button" className="text-button" onClick={() => setResolution(null)}>取消</button>
+              <button type="button" className="primary-button" disabled={busy} onClick={() => {
+                edit(resolution.load ? saved : { base: note.rev });
+                setError('');
+                setResolution(null);
+                setEditing(true);
+              }}>{resolution.load ? '舍弃修改并载入' : '已核对，继续编辑'}</button>
+            </div>
+          }>
+          {resolution.load ? '本地稿的标题、正文和关联材料会被新版替换。'
+            : '不会自动合并。请将新版需要保留的内容补入本地稿。之后保存时，草稿的标题、正文和关联材料会替代当前版本，历史仍可查看。'}
+        </DialogHost>
+      )}
+    </div>
   );
   const draftKeptText = !draftError && draftPersisted ? '，草稿已暂留本标签页。' : '，尚未保存到笔记。';
   const draftPrefix = message === '已找回草稿，尚未提交。' ? '已找回草稿；' : '';
@@ -585,7 +609,7 @@ function NoteEditor({
           >
             让 Copilot 帮我整理成口诀
           </button>
-          <button className="primary-button" type="submit" disabled={busy || !markdown.trim()}>
+          <button className="primary-button" type="submit" disabled={busy || conflict || !markdown.trim()}>
             {busy ? '保存中…' : note ? '保存新版本' : '直接保存'}
           </button>
         </div>

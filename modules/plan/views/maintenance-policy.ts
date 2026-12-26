@@ -1,6 +1,7 @@
 import { examScopeTitle } from '@mangekyo/contracts';
-import { fragmentPreview, fragmentTypes, learningMaterialIds, recentCapture } from '@mangekyo/module-content/views/recent-fragment-homing';
-import { recentFlowFragments } from '@mangekyo/module-learner/views/authoring-basis';
+import {
+  fragmentPreview, fragmentTypes, learningMaterialIds, recentCapture, recentLearningFragments,
+} from '@mangekyo/module-content/views/recent-fragment-homing';
 import { extractDiscipline } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import {
   projectRecordFlow,
@@ -69,6 +70,7 @@ export type MaintenanceContext = {
   readonly currentDate: string; readonly trigger: MaintenanceTrigger; readonly basisDigest: string;
   readonly eventTrigger?: MaintenanceEventTrigger; readonly textbookTarget?: TextbookMaintenanceTarget;
   readonly concepts: readonly MaintenanceContextConcept[]; readonly edges: readonly MaintenanceEdgeInput[];
+  readonly additionalEdgeKeys?: readonly string[];
   readonly recentSignals: readonly MaintenanceSignalInput[];
   readonly textbookPages?: readonly Pick<MaintenanceTextbookPageInput, 'id' | 'title' | 'excerpt' | 'conceptIds'>[];
   readonly orphanTextbookPages?: readonly Pick<
@@ -243,7 +245,9 @@ export function extractMaintenanceInputFromFlow(
 
   function textbookPage(fact: RawFlowFact, title: string): MaintenanceTextbookPageInput {
     const conceptIds = new Set<string>();
-    for (const link of [...(snap.neighborsById.get(fact.id) ?? []), ...(snap.upstreamById.get(fact.id) ?? [])]) {
+    for (const link of snap.neighborsById.get(fact.id) ?? []) {
+      if (link.relation !== 'explains' || link.direction !== 'out' || !link.edgeFactId ||
+          !snap.factsById.has(link.edgeFactId)) continue;
       const target = snap.factsById.get(link.targetId);
       if (target && isAssetKind(target, 'concept')) conceptIds.add(target.id);
     }
@@ -261,6 +265,11 @@ export function extractMaintenanceInputFromFlow(
     const summary = extractTextExcerpt(fact.data, true) ?? cleanBounded(asRecord(fact.data).body, 600);
     const stages = [...flow.misconceptions, ...flow.attempts].map(item => item.errorStage ?? '');
     const stock = meta.questionInventory?.get(fact.id);
+    const signals = [
+      ...flow.attempts.map(a => a.attemptId), ...flow.misconceptions.map(m => m.id), ...flow.discussions.map(d => d.turnId),
+    ];
+    let updated = toBigIntTick(fact.createdTick);
+    for (const id of signals) updated = advanceTick(updated, snap.factsById.get(id)?.createdTick);
     concepts.push({
       ...revisionOf(fact), title, ...(summary ? { summary } : {}),
       masteryLevel: flow.mastery.level, attemptCount: flow.attempts.length,
@@ -268,11 +277,11 @@ export function extractMaintenanceInputFromFlow(
       ...(flow.mastery.independentCount !== undefined ? { independentCount: flow.mastery.independentCount } : {}),
       errorStages: dedupeStrings([...(meta.misconceptionStages?.get(fact.id) ?? []), ...stages], 8, 48),
       linkedQuestionCount: stock?.linkedQuestionCount ?? 0, consumedQuestionCount: stock?.consumedQuestionCount ?? 0,
-      updatedTick: fact.createdTick,
+      updatedTick: updated.toString(),
     });
     if (flow.graphNeighbors.length === 0) {
       const excerpt = summary ? `孤立概念：${summary}` : '尚未建立知识关系边的孤立概念';
-      recentSignals.push({ id: fact.id, kind: 'concept', title, excerpt, tick: fact.createdTick });
+      recentSignals.push({ id: fact.id, kind: 'concept', title, excerpt, tick: updated.toString() });
     }
   }
 
@@ -332,13 +341,11 @@ export function extractMaintenanceInputFromFlow(
   };
 }
 
-export function textbookMaintenanceTopics(input: MaintenanceBuildInput, goal?: TextbookLearningGoal) {
-  const goalText = goal?.text.toLocaleLowerCase();
-  const rel = (t: string) => Number(Boolean(goalText?.includes(t.toLocaleLowerCase())));
+export function textbookMaintenanceTopics(input: MaintenanceBuildInput, _goal?: TextbookLearningGoal) {
   const rank = (c: MaintenanceConceptInput) => Number(c.masteryLevel === 'unknown' || c.masteryLevel === 'fragile');
   return [...input.concepts].sort(
     (l, r) =>
-      rel(r.title) - rel(l.title) || rank(r) - rank(l) || r.errorStages.length - l.errorStages.length ||
+      rank(r) - rank(l) || compareTick(l.updatedTick, r.updatedTick) || r.errorStages.length - l.errorStages.length ||
       l.attemptCount - r.attemptCount || (r.linkedQuestionCount ?? 0) - (l.linkedQuestionCount ?? 0) || l.id.localeCompare(r.id),
   );
 }
@@ -380,10 +387,12 @@ export function chooseTextbookMaintenanceTarget(
   stickyIds: ReadonlySet<string> = new Set(),
 ): TextbookMaintenanceTarget | undefined {
   snap = learningSnapshot(snap, input.nowMs);
-  const recent = recentFlowFragments(snap, input.nowMs);
-  const olderMaterials = [...snap.factsById.values()].filter(f =>
-    fragmentTypes.includes(f.type) && f.type !== 'activity.intakeDocument' && !recentCapture(f.data, input.nowMs),
-  );
+  const recent = recentLearningFragments(snap.factsById, input.nowMs);
+  const bySource = new Map<string, typeof recent[number]>();
+  for (const fragment of recent) {
+    bySource.set(fragment.item.id, fragment);
+    if (fragment.documentId) bySource.set(fragment.documentId, fragment);
+  }
   const concepts = textbookMaintenanceTopics(input, goal);
   const cutoff = toBigIntTick(input.lastRunTick);
   const isNew = (id: string) => toBigIntTick(snap.factsById.get(id)?.createdTick) > cutoff;
@@ -398,16 +407,29 @@ export function chooseTextbookMaintenanceTarget(
         ...(flow?.misconceptions ?? []).map(m => m.id).filter(id => snap.factsById.has(id)),
       ]),
     ];
-    const associated = new Set([...(flow?.provenance ?? []), ...(flow?.graphNeighbors ?? [])].map(i => i.id));
-    const lowerTitle = concept.title.toLocaleLowerCase();
+    const associated = new Set((flow?.provenance ?? []).map(i => i.id));
+    for (const link of snap.neighborsById.get(concept.id) ?? []) associated.add(link.targetId);
     const pages = input.textbookPages?.filter(p => p.conceptIds.includes(concept.id)) ?? [];
     const draft = pages.find(p => !stickyIds.has(p.id) && asRecord(snap.factsById.get(p.id)?.data).sticky !== true);
-    const fresh = (recent.get(concept.id) ?? []).map(item => item.id);
+    const absorbed = new Set(pages.flatMap(page => {
+      const basis = asRecord(snap.factsById.get(page.id)?.data).basis;
+      return Array.isArray(basis) ? basis.map(ref => asRecord(ref).id) : [];
+    }));
+    const discipline = extractDiscipline(snap.factsById.get(concept.id)?.data);
+    const freshIds = new Set<string>(), older: string[] = [];
+    for (const id of associated) {
+      const fact = snap.factsById.get(id);
+      if (!fact || !fragmentTypes.includes(fact.type) || absorbed.has(id)) continue;
+      const fragment = bySource.get(id);
+      if (fragment) {
+        if (absorbed.has(fragment.item.id) || (fragment.documentId && absorbed.has(fragment.documentId))) continue;
+        if (discipline && fragment.discipline && discipline !== fragment.discipline) continue;
+        freshIds.add(fragment.item.id);
+      } else if (fact.type !== 'activity.intakeDocument' && !recentCapture(fact.data, input.nowMs)) older.push(id);
+    }
+    const fresh = [...freshIds];
     // 自留页不接收归巢修订。没有新碎片时，保留原有的黄灯待审提议流程。
     const pageId = draft?.id ?? (fresh.length ? undefined : pages[0]?.id);
-    const older = olderMaterials.filter(f =>
-      associated.has(f.id) || trimmedStr(asRecord(f.data).title).toLocaleLowerCase().includes(lowerTitle),
-    ).map(f => f.id);
     const materials = [...fresh, ...older];
     const independentCount = new Set([...wrongAttempts.map(a => `paper:${a.paperId}`), ...materials]).size;
     return { concept, mistakes, materials, fresh, independentCount, pageId, protectedOnly: pages.length > 0 && !pageId };
@@ -481,7 +503,8 @@ export function isMaintenanceCircuitOpen(input: CircuitInput): boolean {
 }
 
 const needsReview = (c: MaintenanceContextConcept) => c.masteryLevel === 'fragile' || c.errorStages.length > 0;
-const edgeKey = ({ fromId, toId, kind }: MaintenanceEdgeInput) => `${fromId}\0${toId}\0${kind}`;
+const edgeKey = ({ fromId, toId, kind }: MaintenanceEdgeInput) => kind === 'related_to' && fromId > toId
+  ? `${toId}\0${fromId}\0${kind}` : `${fromId}\0${toId}\0${kind}`;
 
 function admitEdge<K extends string>(
   raw: MaintenanceEdgeInput, kind: K, concepts: ReadonlyMap<string, MaintenanceContextConcept>, seen: Set<string>,
@@ -532,7 +555,7 @@ function maintenanceGraph(input: MaintenanceBuildInput) {
     .filter(p => p.id && p.title);
   const normalizedPages = allPages.filter(p => p.conceptIds.length > 0);
   const orphanPages = allPages.filter(p => p.conceptIds.length === 0);
-  return { allConcepts: [...conceptMap.values()], connected, validEdges, normalizedPages, orphanPages };
+  return { conceptMap, allConcepts: [...conceptMap.values()], connected, validEdges, normalizedPages, orphanPages };
 }
 
 const runLimit = (value: number | undefined, fallback: number) => Math.max(1, nonNegInt(value, fallback));
@@ -591,22 +614,49 @@ function compareTick(a: string | undefined, b: string | undefined) {
 }
 
 function selectConcepts(
-  { allConcepts, connected }: ReturnType<typeof maintenanceGraph>, target: TextbookMaintenanceTarget | undefined, maxConcepts: number,
+  { allConcepts, conceptMap, validEdges }: ReturnType<typeof maintenanceGraph>, input: MaintenanceBuildInput, maxConcepts: number,
 ) {
-  const preferred = new Set(target?.conceptIds);
-  return allConcepts
-    .sort(
-      (a, b) =>
-        Number(preferred.has(b.id)) - Number(preferred.has(a.id)) ||
-        b.errorStages.length - a.errorStages.length ||
-        Number(b.masteryLevel === 'fragile') - Number(a.masteryLevel === 'fragile') ||
-        Number(connected.has(a.id)) - Number(connected.has(b.id)) ||
-        Number(!b.summary) - Number(!a.summary) ||
-        b.attemptCount - a.attemptCount ||
-        compareTick(a.updatedTick, b.updatedTick) ||
-        a.id.localeCompare(b.id),
-    )
-    .slice(0, maxConcepts)
+  const selected = new Set<MaintenanceConceptInput>();
+  const include = (id: string) => {
+    const concept = conceptMap.get(id);
+    if (concept && selected.size < maxConcepts) selected.add(concept);
+  };
+  const round = Math.max(nonNegInt(input.runsToday), nonNegInt(input.consecutiveIdleRuns), nonNegInt(input.zeroOutputStreak));
+  const last = toBigIntTick(input.lastRunTick);
+  const activity = new Map(allConcepts.map(c => [c.id, toBigIntTick(c.updatedTick)]));
+  for (const signal of input.recentSignals) {
+    if (signal.kind === 'concept' && activity.has(signal.id))
+      activity.set(signal.id, advanceTick(activity.get(signal.id)!, signal.tick));
+  }
+  const fresh = allConcepts.sort((a, b) => {
+    const diff = activity.get(b.id)! - activity.get(a.id)!;
+    return diff === 0n ? a.id.localeCompare(b.id) : diff > 0n ? 1 : -1;
+  });
+  const recent = new Set(fresh.filter(c => activity.get(c.id)! > last).map(c => c.id));
+  const weak = fresh.filter(needsReview);
+  const edges = validEdges.sort((a, b) =>
+    Number(recent.has(b.fromId) || recent.has(b.toId)) - Number(recent.has(a.fromId) || recent.has(a.toId)) ||
+    edgeKey(a).localeCompare(edgeKey(b)));
+  // 技能还会缩至 8 或 3 席。把第一对连通端点放在前缀内，定向备课仍优先于通用窗口。
+  for (const id of input.textbookTarget?.conceptIds ?? []) include(id);
+  if (maxConcepts !== 2 && fresh[0] && recent.has(fresh[0].id)) include(fresh[0].id);
+  const pairs = Math.max(1, Math.floor(maxConcepts / 4));
+  for (let i = 0; i < Math.min(pairs, edges.length); i++) {
+    const edge = edges[(round * pairs + i) % edges.length]!;
+    if (selected.size + Number(!selected.has(conceptMap.get(edge.fromId)!)) +
+        Number(!selected.has(conceptMap.get(edge.toId)!)) > maxConcepts) continue;
+    include(edge.fromId);
+    include(edge.toId);
+    if (i === 0) {
+      if (weak.length) include(weak[round % weak.length]!.id);
+      include(fresh[round % fresh.length]!.id);
+    }
+  }
+  for (let i = 0; i < fresh.length && selected.size < maxConcepts; i++) {
+    if (i < weak.length) include(weak[(round + i) % weak.length]!.id);
+    include(fresh[(round + i) % fresh.length]!.id);
+  }
+  return [...selected]
     .map(c => ({
       id: c.id, title: c.title, ...(c.summary ? { summary: c.summary } : {}),
       masteryLevel: c.masteryLevel, attemptCount: c.attemptCount, errorStages: c.errorStages,
@@ -652,22 +702,26 @@ export function buildMaintenanceContext(input: MaintenanceBuildInput, options: M
   if (!trigger) return null;
 
   const { validEdges, normalizedPages, orphanPages } = graph;
-  const maxConcepts = Math.max(1, Math.min(32, cap(options.maxConcepts, MAX_CONCEPTS)));
+  const maxConcepts = Math.max(1, Math.min(32, nonNegInt(options.maxConcepts, MAX_CONCEPTS)));
   const maxSignals = Math.max(1, Math.min(20, cap(options.maxSignals, MAX_SIGNALS)));
   const bootstrap = trigger === 'empty_textbook_bootstrap' ? input.textbookTarget : undefined;
-  const selectedConcepts = selectConcepts(graph, input.textbookTarget, maxConcepts)
+  const selectedConcepts = selectConcepts(graph, input, maxConcepts)
     .filter(c => !bootstrap || bootstrap.conceptIds.includes(c.id));
   const selectedIds = new Set(selectedConcepts.map(c => c.id));
-  const selectedEdges = validEdges
-    .filter(e => selectedIds.has(e.fromId) && selectedIds.has(e.toId))
-    .sort((a, b) => a.fromId.localeCompare(b.fromId) || a.toId.localeCompare(b.toId) || a.kind.localeCompare(b.kind))
-    .slice(0, 64);
+  const rank = new Map(selectedConcepts.map((c, i) => [c.id, i]));
+  const priority = (e: MaintenanceEdgeInput) => Math.max(rank.get(e.fromId)!, rank.get(e.toId)!);
+  const existing = validEdges.filter(e => selectedIds.has(e.fromId) && selectedIds.has(e.toId))
+    .sort((a, b) => priority(a) - priority(b));
+  const selectedEdges = existing.slice(0, 64);
   const targetPage = input.textbookTarget?.pageId;
-  const ordered = normalizedPages.sort((a, b) => Number(b.id === targetPage) - Number(a.id === targetPage));
+  const pageRank = (p: typeof normalizedPages[number]) => Math.min(...p.conceptIds.map(id => rank.get(id) ?? maxConcepts));
+  const ordered = normalizedPages.sort((a, b) => Number(b.id === targetPage) - Number(a.id === targetPage) ||
+    pageRank(a) - pageRank(b) || compareTick(a.updatedTick, b.updatedTick));
   const textbookPages = ordered.slice(0, 12).map(({ id, title, excerpt, conceptIds }) => ({
     id, title, ...(excerpt ? { excerpt } : {}), conceptIds,
   }));
-  const orphanTextbookPages = orphanPages.slice(0, 8).map(({ id, title, excerpt, conceptIds, richKinds }) => ({
+  const orphanTextbookPages = orphanPages.sort((a, b) => compareTick(a.updatedTick, b.updatedTick))
+    .slice(0, 8).map(({ id, title, excerpt, conceptIds, richKinds }) => ({
     id, title, ...(excerpt ? { excerpt } : {}), conceptIds, ...(richKinds?.length ? { richKinds } : {}),
   }));
   const unattributedQuestionIds = dedupeStrings(input.unattributedQuestionIds ?? [], 16, 128);
@@ -677,6 +731,7 @@ export function buildMaintenanceContext(input: MaintenanceBuildInput, options: M
     ...(input.eventTrigger ? { eventTrigger: input.eventTrigger } : {}),
     ...(input.textbookTarget ? { textbookTarget: input.textbookTarget } : {}),
     concepts: selectedConcepts, edges: selectedEdges,
+    ...(existing.length > 64 && { additionalEdgeKeys: existing.slice(64).map(edgeKey) }),
     recentSignals: selectSignals(input, maxSignals).filter(s => !bootstrap || bootstrap.sourceIds.includes(s.id)),
     ...(textbookPages.length ? { textbookPages } : {}),
     ...(orphanTextbookPages.length ? { orphanTextbookPages } : {}),
@@ -725,7 +780,7 @@ export function planMaintenanceActions(
     return accepted;
   }
 
-  const seenEdges = new Set(context.edges.map(edgeKey));
+  const seenEdges = new Set([...context.edges.map(edgeKey), ...(context.additionalEdgeKeys ?? [])]);
   const suppressed = options.suppressedKeys;
   const maxEdges = Math.min(MAX_EDGE_PROPOSALS, cap(options.maxEdges, MAX_EDGE_PROPOSALS));
   const edgeProposals = collect(explicit?.suggestedEdges, maxEdges, (raw): PlannedKnowledgeEdgeProposal | null => {

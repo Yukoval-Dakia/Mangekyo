@@ -165,6 +165,8 @@ function sanitizeMirror(raw: unknown): QuietMasteryMirrorView | undefined {
     status: 'ready',
     card: {
       id: String(c.id ?? ''), conceptId: String(c.conceptId ?? ''), conceptTitle: String(c.conceptTitle ?? ''),
+      comparison: c.comparison === 'same_question' || c.comparison === 'different_questions'
+        ? c.comparison : 'same_concept',
       generatedAt: String(c.generatedAt ?? ''), weeksAgo: num(c.weeksAgo, 2),
       past: {
         workRefId: String(past.workRefId ?? ''), occurredAt: String(past.occurredAt ?? ''),

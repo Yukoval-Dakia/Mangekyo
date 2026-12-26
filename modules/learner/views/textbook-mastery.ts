@@ -131,16 +131,24 @@ function validAnchor(anchor: TextbookMasteryEvidenceAnchor, scope: TextbookMaste
     [submission, question, ...basis].every(ref => isLocalMasteryWitness(ref, scope));
 }
 
-function witnessedInteractiveCheck(
+function witnessedIndependentCheck(
   event: EvidenceEventV2, witnesses: readonly BusWitness[], scope: TextbookMasteryScope, cutoff: number,
 ) {
-  if (event.method !== 'interactive_check' || event.concept_ids.length !== 1 || event.exam_pacing || event.exam_pacing_item ||
+  if (event.concept_ids.length !== 1 || event.exam_pacing || event.exam_pacing_item ||
       !(Date.parse(event.occurred_at) <= cutoff) || !witnesses.length || !witnesses.every(ref => isLocalMasteryWitness(ref, scope))) {
     return null;
   }
+  if (event.context === 'memory_discrimination' && event.item_novelty === 'same') {
+    const check = witnesses.find(w => w.type === 'learner.vocabEncounter' && w.id === event.ref && w.rev === event.rev);
+    const turn = witnesses.find(w => w.type === 'activity.workbookAttempt');
+    const paper = witnesses.find(w => w.type === 'activity.workbookPaper');
+    return check && turn && paper && witnesses.some(w => w.id === event.concept_ids[0])
+      ? { check, turn, href: `/papers/${paper.id}?attempt=${turn.id}` } : null;
+  }
+  if (event.method !== 'interactive_check') return null;
   const check = witnesses.find(w => w.type === 'activity.interactiveCheck' && w.id === event.ref && w.rev === event.rev);
   const turn = witnesses.find(w => w.type === 'activity.studyTurn');
-  return check && turn ? { check, turn } : null;
+  return check && turn ? { check, turn, href: '/companion' } : null;
 }
 
 function pairIndependentAttempts(batch: TextbookMasteryEvidenceBatch, scope: TextbookMasteryScope, cutoff: number) {
@@ -223,7 +231,7 @@ function evidenceBuckets(batch: TextbookMasteryEvidenceBatch, scope: TextbookMas
     (Date.parse(a.event.occurred_at) - Date.parse(b.event.occurred_at)) || compareId(a.event.ref, b.event.ref));
   for (const { event, witnesses } of sortedAux) {
     if (event.help_level !== 'independent') continue;
-    const witnessed = witnessedInteractiveCheck(event, witnesses, scope, cutoff);
+    const witnessed = witnessedIndependentCheck(event, witnesses, scope, cutoff);
     const concept = event.concept_ids[0];
     if (!witnessed || !concept || !concepts.has(concept) ||
         !eventHasPositiveKcLink(event, concept) || !eventHasScoredKcOutcome(event, concept)) continue;
@@ -234,7 +242,7 @@ function evidenceBuckets(batch: TextbookMasteryEvidenceBatch, scope: TextbookMas
       event,
       anchor: {
         submission: witnessed.check, question: witnessed.turn, basis,
-        itemId: witnessed.check.id, href: '/companion', recordedAt: witnessed.check.accessEpoch,
+        itemId: witnessed.check.id, href: witnessed.href, recordedAt: witnessed.check.accessEpoch,
       },
     }));
   }

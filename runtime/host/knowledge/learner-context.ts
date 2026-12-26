@@ -21,10 +21,11 @@ import {
 import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
 import { retrieveStudioContext } from './studio-retrieval.ts';
 import { firstForPurpose, playbookTriggers, recallCandidates, relevantPlaybook, teachingFocus, teachingRecipient } from './context-focus.ts';
-import { collectCognitionB6Signals, conceptLookup } from './context-cognition.ts';
+import { collectCognitionB6Signals, conceptLookup, firstTurnConcepts, isTeachingConcept, verifiedAnchors } from './context-cognition.ts';
 import { shouldActivateConceptualSurgery, type TeachingCraftSignals } from '@mangekyo/teaching/teaching-skills';
 import { misconceptionWitnesses, readMisconceptions, type LearnerMisconceptions } from './misconceptions.ts';
 import { matchingCompetition } from '@mangekyo/module-learner/views/misconception';
+import { isOnboardingMemo } from '@mangekyo/module-learner/views/understanding';
 import { resolveTurnPacing, type TurnPacingInput } from '../core/dialogue-pacing.ts';
 import { formatPersonaPrompt, isTemporaryFullSupportActive, PERSONA_REDLINE_SUFFIX } from '@mangekyo/module-companion/views/persona';
 import { inferConclusionTier } from '@mangekyo/module-companion/views/understanding';
@@ -108,6 +109,7 @@ function activeBlock(
 ): ContextBlockId | null {
   if (type === 'companion.carePause') return carePauseRowActive(data, nowMs) ? 'B0' : null;
   if (isExpired(data, nowMs)) return null;
+  if (type === 'learner.preference' && isOnboardingMemo(data)) return null;
   if (type === 'companion.claim') return isOwnWordsClaim(data) ? null : claimBlock(data);
   if (type === 'companion.memoryAssertion' && data.kind === 'misconception') return null;
   if (type === 'companion.memoryAssertion')
@@ -155,8 +157,7 @@ function candidateFromFact(row: LiveFactRow, blockId: ContextBlockId): ContextCa
       const text = asStr(d.text);
       const scope = asRec(d.scope);
       const hint = recallTextList([scope.subject, scope.activity, scope.context]).join('/');
-      const onboarding = asList(d.tags).includes('onboarding');
-      return mk('learner_declared', text && hint ? `[${hint}] ${text}` : text, onboarding ? '引导偏好' : '学习偏好', 12, {
+      return mk('learner_declared', text && hint ? `[${hint}] ${text}` : text, '学习偏好', 12, {
         conclusionTier: 'explicit', isStyleOnly: true,
       });
     }
@@ -218,7 +219,7 @@ function contextExclusions(allLive: readonly LiveFactRow[], authorized: Readonly
 }
 
 async function contextRows(
-  tx: ReadTransaction, purposes: readonly string[], types: readonly string[], before?: bigint,
+  tx: ReadTransaction, purposes: readonly string[], types: readonly string[], before?: bigint, includeHeld = false,
 ) {
   const scopePurposes = purposes.length ? purposes : [teachingPurpose];
   const [authorized, allLive] = await Promise.all([
@@ -227,7 +228,11 @@ async function contextRows(
       ...(before !== undefined && { beforeChangedTick: String(before) as Tick }),
     }),
     before === undefined
-      ? readObjectCatalog(tx, { types: [...CONTEXT_FACT_TYPES], order: 'changed_desc' })
+      // Misconception pointers are not claims or display rows. Their authorized heads still
+      // participate in the watermark above and the evidence reader checks the complete history.
+      ? readObjectCatalog(tx, {
+          types: [...CONTEXT_FACT_TYPES].filter(t => includeHeld || t !== 'learner.misconception'), order: 'changed_desc',
+        })
       : Promise.resolve([] as readonly LiveFactRow[]),
   ]);
   // A private correction must still suppress its predecessor. Use the current revision's tick, not its birth.
@@ -378,11 +383,9 @@ export async function openAuthorizedWorkbookRecall(
   });
 }
 
-async function liveAnchors(
-  input: AssembleLearnerContextInput, purposes: readonly string[], readers: FactReaders, held: ReadonlySet<string>,
-) {
+function liveAnchors(input: AssembleLearnerContextInput, verified: ReadonlyMap<string, FactSnapshot>) {
   const anchors: ContextCandidateItem[] = [];
-  if (input.currentObject && !held.has(input.currentObject.id)) {
+  if (input.currentObject && verified.get(input.currentObject.id)?.ref.rev === input.currentObject.rev) {
     const { id, rev, kind } = input.currentObject;
     anchors.push({
       blockId: 'B4', provenance: 'learner_declared', factId: id, rev,
@@ -392,12 +395,9 @@ async function liveAnchors(
   let matched = 0;
   for (const id of new Set(input.anchorIds)) {
     if (matched >= 8) break;
-    if (held.has(id) || !ulidExact.test(id)) continue;
-    const fact = await firstForPurpose(purposes, p => openFactWith(readers(p, () => true), id as FactId));
-    if (!fact || MEMORY_TYPES.has(fact.type)) continue;
+    const fact = verified.get(id);
+    if (!fact) continue;
     matched += 1;
-    if (!permitsRecallFact(fact, { allowShortTermState: true, requiredPurposes: purposes })) continue;
-    if (!(await input.recipientCheck(fact))) continue;
     const d = asRec(fact.value);
     anchors.push({
       blockId: 'B4', provenance: 'learner_declared', factId: fact.ref.id, rev: fact.ref.rev,
@@ -482,7 +482,8 @@ export function createLearnerContextAssembler(
         input.surface === 'copilot' && input.privacyProfile === 'standard' &&
         effectivePurposeMask.includes('teaching') && !input.blindRehearsal;
       const types = profile ? [...ASSEMBLY_TYPES, ...companionOriginalTypes] : ASSEMBLY_TYPES;
-      const { authorized, allLive, rows } = await contextRows(tx, effectivePurposeMask, types);
+      const { authorized, allLive, rows } = await contextRows(tx, effectivePurposeMask, types, undefined,
+        Boolean(companion && heldFactIds.size));
       const hasActiveCarePause = carePausedStore || allLive.some(r =>
         r.type === 'companion.carePause' && activeBlock(r.type, asRec(r.data), nowMs, false) === 'B0');
       const recallPaused = Boolean(
@@ -491,8 +492,12 @@ export function createLearnerContextAssembler(
       const recallPurposes = effectivePurposeMask.filter(p => p === 'teaching' || p === 'background-research');
       const recallPolicy = companion ? undefined : { allowShortTermState: true, requiredPurposes: recallPurposes };
       const question = input.query?.replace(/^(?:\[[^\n]*\]\n)+/, '').trim() ?? '';
-      const anchors = [...new Set([...(input.currentObject ? [input.currentObject.id] : []),
-        ...input.anchorIds ?? [], ...companion?.concepts ?? []])].filter(id => !heldFactIds.has(id));
+      const live = await verifiedAnchors(input, {
+        effectivePurposeMask, heldFactIds, factReaders, recipientCheck: input.recipientCheck,
+        ...(companion?.maySend && { allowRecall: companion.maySend }),
+      });
+      const anchors = [...new Set([...live.keys(), ...companion?.concepts ?? []])]
+        .filter(id => !heldFactIds.has(id));
       const accepts = memoAsync(async (ref: ContextBasis[number]) => {
         if (heldFactIds.has(ref.id)) return false;
         const reader = factReaders(teachingPurpose, () => true);
@@ -644,7 +649,7 @@ export function createLearnerContextAssembler(
       const selected = pickPlaybookRecall(playbooks);
       if (selected.length < playbooks.length)
         preOmissions.push({ cause: 'budget', blockId: 'B5', count: playbooks.length - selected.length });
-      candidates.push(...selected, ...await liveAnchors(input, effectivePurposeMask, factReaders, heldFactIds));
+      candidates.push(...selected, ...liveAnchors(input, live));
       for (const row of freshRaw) {
         const snapshot = toSnapshot(tx, row);
         if (heldFactIds.has(row.id) || !(await input.recipientCheck(snapshot))) continue;
@@ -674,6 +679,7 @@ export function createLearnerContextAssembler(
       }
 
       let consecutiveFailures = 0;
+      const currentCauses = new Map<string, FactSnapshot>();
       if (input.privacyProfile !== 'turn_only' && !recallPaused) {
         const access = {
           effectivePurposeMask, heldFactIds, factReaders, recipientCheck: input.recipientCheck,
@@ -681,13 +687,23 @@ export function createLearnerContextAssembler(
           ...(recall && { openNode: recall.openNode }),
         };
         const lookup = conceptLookup(access);
-        if (effectivePurposeMask.includes('teaching') && authorized.some(r => r.type === 'learner.misconception' ||
+        // Text, source matches and recall links can select other concepts. Narrow only a proven
+        // concept-only request. An empty explicit scope is never a request for the global ledger.
+        const explicit = input.anchorIds !== undefined || input.currentObject !== undefined;
+        const onlyConcepts = live.size === anchors.length && [...live.values()].every(isTeachingConcept);
+        const scope = explicit && (!anchors.length || (!question && !recall && onlyConcepts)) ? anchors : undefined;
+        if (scope?.length !== 0 && effectivePurposeMask.includes('teaching') && authorized.some(r =>
+            r.type === 'learner.misconception' ||
             (r.type === 'companion.mistakeCrystal' && asRec(r.data).conceptId) || asRec(r.data).kind === 'misconception')) {
           const causeReader = companion
             ? (f: FactSnapshot) => permitsRecallFact(f) && (!companion.maySend || companion.maySend(f))
             : options.causes ?? ((f: FactSnapshot) => permitsRecallFact(f, recallPolicy));
           const items = recall ? await recall.allCauses() : (await readMisconceptions(tx,
-            causeReader, undefined, { check: async f => input.recipientCheck(f), held })).items;
+            causeReader, scope, { check: input.recipientCheck, held, scopeRootsToConcepts: true,
+              onCurrent: fact => currentCauses.set(fact.ref.id, fact) })).items;
+          const conceptIds = new Set(items.map(item => item.value.conceptId));
+          const labels = [...conceptIds].flatMap(id => !heldFactIds.has(id) && ulidExact.test(id) ? [factId(id)] : []);
+          for (const purpose of effectivePurposeMask) await factReaders(purpose, () => true).preloadFollowing(labels);
           for (const item of items) {
             const { value } = item;
             const [fact, ...sources] = misconceptionWitnesses(item);
@@ -747,14 +763,28 @@ export function createLearnerContextAssembler(
           })
         : undefined;
       const authorizedById = new Map(authorized.map(row => [String(row.id), row]));
+      // Only reuse a teaching read for an exact pin. Historical pins and storage indexes still go through reopen.
+      const currentPin = (ref: ContextBasis[number]) => {
+        const fact = ref.mode === 'pinned' ? currentCauses.get(ref.id) : undefined;
+        return fact && fact.ref.rev === ref.rev && fact.accessEpoch === ref.epoch && fact.type === ref.type ? fact : undefined;
+      };
+      const recallBasis = unique.flatMap(item => !recallPaused && isRecallBlock(item.blockId) ? item.basis ?? [] : [])
+        .filter(ref => !heldFactIds.has(ref.id) && !currentPin(ref)).map(workspaceInput);
+      const recallReaders: ReadonlyMap<string, ReturnType<FactReaders>> =
+        new Map(effectivePurposeMask.map(p => [p, factReaders(p, () => true)]));
+      for (const read of recallReaders.values()) {
+        await read.preloadFollowing(recallBasis.filter(ref => ref.mode !== 'pinned' && !authorizedById.has(ref.id))
+          .map(ref => ref.id));
+        await read.preloadPinned(recallBasis.filter(ref => ref.mode === 'pinned'));
+      }
       const openRecallWitness = memoAsync(async (ref: ContextBasis[number]): Promise<FactSnapshot | undefined> => {
         if (heldFactIds.has(ref.id)) return;
         const cached = ref.mode !== 'pinned' ? authorizedById.get(ref.id) : undefined;
         const fact = cached && cached.currentRev === ref.rev &&
             String(cached.accessEpoch) === ref.epoch && cached.type === ref.type
           ? toSnapshot(tx, cached)
-          : await firstForPurpose(effectivePurposeMask, async p =>
-              readAvailable(() => factReaders(p, () => true).reopen({ ...workspaceInput(ref), type: ref.type })));
+          : currentPin(ref) ?? await firstForPurpose(effectivePurposeMask, async p =>
+              readAvailable(() => recallReaders.get(p)!.reopen({ ...workspaceInput(ref), type: ref.type })));
         if (!fact) return;
         if (companion?.maySend && !companion.maySend(fact)) return;
         return await input.recipientCheck(fact) ? fact : undefined;
@@ -853,7 +883,7 @@ export const assembleTeachingContext = (
   tx, options.preloadedHeld ? { preloadedHeld: options.preloadedHeld } : {},
 ).assemble({
   surface, privacyProfile: 'standard', purposeMask: ['teaching'],
-  ...(options.query ? { query: options.query } : {}), ...(options.anchorIds?.length ? { anchorIds: options.anchorIds } : {}),
+  ...(options.query ? { query: options.query } : {}), ...(options.anchorIds && { anchorIds: options.anchorIds }),
   recipientCheck: async fact => maySend(fact), now: new Date().toISOString(),
   timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
 });
@@ -862,14 +892,16 @@ export async function loadAuthoringBasis(
   tx: ReadTransaction, input: LoadAuthoringBasisInput, maySend: (fact: FactSnapshot) => boolean,
 ) {
   const anchorIds = [...new Set([...(input.conceptId ? [input.conceptId] : []), ...(input.conceptIds ?? [])])];
+  const scoped = input.conceptIds !== undefined || anchorIds.length > 0;
   const heldFactIds = await listMemoryHolds(tx);
   const learningAsOfMs = Date.now();
   const [{ snap, snapshots, conceptsFor }, assembledContext, { items: crystals }, craft] = await Promise.all([
     questionBankSnapshot(tx, { purpose: 'teaching', maySend, learningAsOfMs }, heldFactIds),
     assembleTeachingContext(tx, input.surface ?? 'copilot', maySend, {
-      ...(input.topic ? { query: input.topic } : {}), anchorIds, preloadedHeld: heldFactIds,
+      ...(input.topic ? { query: input.topic } : {}), ...(scoped && { anchorIds }), preloadedHeld: heldFactIds,
     }),
-    readMisconceptions(tx, maySend, anchorIds, { held: heldFactIds }),
+    scoped && !anchorIds.length ? Promise.resolve({ items: [] })
+      : readMisconceptions(tx, maySend, scoped ? anchorIds : undefined, { held: heldFactIds, scopeRootsToConcepts: true }),
     input.includeCraftPlaybooks
       ? collectCraftPlaybookSignals(tx, 'teaching', maySend, anchorIds, heldFactIds)
       : Promise.resolve({ playbooks: [], facts: [] }),
@@ -1083,7 +1115,8 @@ async function firstTurnSlots(
   const turnTick = origin && BigInt(origin.tick);
   const read = readers(teachingPurpose, maySend);
   const extraBasis: WorkspaceWitness[] = [];
-  const concepts = new Set(current?.basis.map(ref => ref.id) ?? []);
+  const candidates = new Set<string>(current?.conceptIds);
+  for (const ref of current?.basis ?? []) candidates.add(ref.id);
   async function collectAttempt(root: WorkspaceWitness) {
     const older = turnTick === undefined ? undefined : await oldMistake(tx, turnTick, root, maySend, read, held);
     const fact = await openFactWith(read, factId(root.id));
@@ -1099,11 +1132,13 @@ async function firstTurnSlots(
         const target = await evidence.openRetentionTarget(tx, tracked, factId(attempt.paperId), itemId);
         return evidence.readItemDimensions(tx, tracked, target.question.sourceQuestionRef, cutoff);
       });
-      ids?.forEach(id => concepts.add(id));
+      ids?.forEach(id => candidates.add(id));
     }
     return older;
   }
   const older = current && !paused && selection?.kind === 'attempt' ? await collectAttempt(current.root) : undefined;
+  const { concepts, basis: conceptBasis } = await firstTurnConcepts(candidates, read, held);
+  extraBasis.push(...conceptBasis);
   const rows = turnTick === undefined ? [] : (await contextRows(tx, [teachingPurpose], jitCandidateTypes, turnTick)).rows;
   const nowMs = Date.now();
   const input = {
@@ -1123,7 +1158,7 @@ async function firstTurnSlots(
           !relevantPlaybook(data, concepts)) continue;
       const recall = await contextPlaybook(tx, fact, nowMs, [teachingPurpose], held,
         async f => permitsRecallFact(f, { allowCitedTurnSource: true }) && maySend(f),
-        snapshotFactReaders(tx), [...concepts]);
+        readers, [...concepts]);
       if (recall) playbookCandidates.push({
         ...recall, root: toWitness(fact, 'following'), basis: recall.basis.map(s => toWitness(s, 'following')),
       });
@@ -1135,19 +1170,21 @@ async function firstTurnSlots(
     const raw = data.text;
     if (captured[slot] || typeof raw !== 'string' || !raw.trim()) continue;
     const support = MEMORY_TYPES.has(row.type) ? await memoryBasis(
-      tx, fact, input, nowMs, [teachingPurpose], held, snapshotFactReaders(tx),
+      tx, fact, input, nowMs, [teachingPurpose], held, readers,
       block === 'B0' ? undefined : f => permitsRecallFact(f, { allowShortTermState: true, allowCitedTurnSource: true }),
     ) : [];
     if (!support) continue;
     extraBasis.push(...support, toWitness(fact, 'following'));
     captured[slot] = jitExcerpt(row.id, fact.ref.rev, raw, textLimits[slot]);
   }
-  if (!assembled && !paused && concepts.size && turnTick !== undefined) {
-    const { items } = await readMisconceptions(
-      tx, f => permitsRecallFact(f) && maySend(f), undefined, { before: turnTick, held },
-    );
-    const hit = items.find(m => !held.has(m.value.conceptId) && concepts.has(m.value.conceptId))
-      ?? items.find(m => !held.has(m.value.conceptId));
+  if (!assembled && !paused && current && turnTick !== undefined) {
+    const causes = (ids?: readonly string[]) =>
+      readMisconceptions(tx, f => permitsRecallFact(f) && maySend(f), ids, {
+        before: turnTick, held, scopeRootsToConcepts: true,
+      });
+    const scoped = concepts.size ? (await causes([...concepts])).items : [];
+    const hit = scoped.find(m => !held.has(m.value.conceptId) && concepts.has(m.value.conceptId))
+      ?? (await causes()).items.find(m => !held.has(m.value.conceptId));
     const [root, ...sources] = hit ? misconceptionWitnesses(hit) : [];
     if (hit && root && ![root, ...sources].some(s => held.has(s.ref.id) || !permitsRecallFact(s))) {
       extraBasis.push(...sources.map(s => toWitness(s, 'pinned')), toWitness(root, 'following'));

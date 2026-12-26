@@ -431,7 +431,8 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
           ))}</SegmentedList> : !chats.error ? <CalmEmptyCard compact title="还没有历史对话" description="开始提问后，最近的对话会保存在这里。" /> : null}
         </div>
       ) : (
-        <CompanionCorePane snapshot={snapshot} onDraftChange={cancelMove} key={activeSession?.id ?? `new:${cite.seq}`}
+        <CompanionCorePane snapshot={snapshot} onDraftChange={cancelMove}
+          key={activeSession?.id ?? (shownFocus?.sourceAsk ? `original:${shownFocus.sourceAsk.id}` : `new:${cite.seq}`)}
           mode="lens" active={open} initial={activeSession} settings={settings}
           curiosity={cite.curiosity} motif={cite.motif} quote={cite.quote} quoteHintItem={cite.hintItem}
           attachment={cite.attachment} suggestedDraft={cite.suggestedDraft}

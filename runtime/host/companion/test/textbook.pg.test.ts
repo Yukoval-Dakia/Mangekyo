@@ -1,4 +1,6 @@
 import { expect, it, vi } from 'vitest';
+import { listFactIds, type Db } from '@mangekyo/kernel/host-api';
+import { openIntake } from '../../core/intake.ts';
 import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts';
 import { commandId, factId, learnerId } from '../../../../kernel/src/declarations/ids.ts';
 import type { TextbookBlock } from '@mangekyo/module-content/views/textbook-page';
@@ -7,32 +9,47 @@ import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { openTextbook, openWorkspaceTextbook, TextbookConflictError } from '../../knowledge/textbook.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
-import { seedStudioFact, seedStudioRevisions, studioPgTest } from './fixtures/studio-pg.ts';
+import { mutateFactAccess, seedStudioFact, seedStudioRevisions, studioPgTest } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
-import { mockProviderSettings } from './fixtures/studio-config.ts';
+import { mockProviderSettings, openStudioTestConfig } from './fixtures/studio-config.ts';
 
 const learner = learnerId(stableId('textbook', 'learner'));
+const purpose = ['storage', 'teaching'];
+const hooks = { async onFactsChanged() {} };
+const paragraph = (id: string, text: string) => ({ id, parentId: null, body: { kind: 'text' as const, text } });
+
+async function bookServer(db: Db) {
+  const [content, companion] = await loadStudioTestModules('content', 'companion');
+  const textbook = openTextbook(db, content, hooks);
+  const http = await startStudioHttp(db, { textbook });
+  const api = studioJsonApi<{
+    proposalId: string; items: { edit: { blockId: string } }[]; result: { undo_token: string };
+    conflictId: string; quote: { confirmation: string };
+  }>(http.origin);
+  const { send, sendAs } = studioTestCommands(db, [content, companion], 'book-review', 'teaching');
+  const create = (id: string, title: string, blocks: TextbookBlock[], basis?: unknown[]) =>
+    send('content.createTextbookPage', id, {
+      id, clientEditSeq: 0, purpose, page: { title, blocks, ...(basis && { basis }) },
+    });
+  const suggest = (id: string, rev: number, edit: { blockId: string }) =>
+    sendAs('content.reviseTextbookPage', edit.blockId, {
+      id, expectedRev: rev, clientEditSeq: rev, edits: [edit],
+    }, 'companion');
+  return { ...http, api, textbook, content, send, create, suggest };
+}
 
 studioPgTest('MAN-672 暂缓概念后隐藏教材提议，拒绝采纳、手动引用和同伴写入', async db => {
-  const [content, companion] = await loadStudioTestModules('content', 'companion');
-  const { send, sendAs } = studioTestCommands(db, [content, companion], 'held-page', 'teaching');
+  await using book = await bookServer(db);
+  const { api, send } = book;
   const id = stableId('held-page'), target = stableId('held-concept');
   const basis = [{ id: target, rev: 1, epoch: '0', type: 'content.asset' }];
-  const body = { kind: 'text', text: '分母表示平分的份数。' };
-  const blocks = [{ id: 'a', parentId: null, body }];
-  const purpose = ['storage', 'teaching'];
+  const blocks = [paragraph('a', '分母表示平分的份数。')];
+  const body = blocks[0]!.body;
   await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
     seedStudioFact(tx, tick, target, 'content.asset', { kind: 'concept', title: '分数', blocks }, purpose)));
-  await send('content.createTextbookPage', 'create', {
-    id, clientEditSeq: 0, purpose, page: { title: '分数', blocks, basis },
-  });
-  const edits = [{ kind: 'insert_after', afterId: 'a', blockId: 'b', body }];
-  const { commandId } = await sendAs('content.reviseTextbookPage', 'suggest', {
-    id, expectedRev: 1, clientEditSeq: 1, edits,
-  }, 'companion');
-  const textbook = openTextbook(db, content, { async onFactsChanged() {} });
-  await using http = await startStudioHttp(db, { textbook });
-  const api = studioJsonApi(http.origin);
+  await book.create(id, '分数', blocks, basis);
+  const edit = { kind: 'insert_after', afterId: 'a', blockId: 'b', body };
+  const { commandId } = await book.suggest(id, 1, edit);
   const path = '/api/textbooks/' + id, proposal = path + '/proposals/' + commandId;
   expect((await api('GET', proposal)).status).toBe(200);
   await send('companion.setMemoryHold', 'hold', { target, held: true }, 'storage');
@@ -40,7 +57,7 @@ studioPgTest('MAN-672 暂缓概念后隐藏教材提议，拒绝采纳、手动�
   expect.soft((await api('GET', proposal)).status).toBe(403);
   expect.soft((await api('POST', proposal, { blockIds: ['b'] })).status).toBe(403);
   const request = { requestId: 'held-write', clientEditSeq: 2 };
-  expect.soft((await api('POST', path, { ...request, expectedRev: 1, edits })).status).toBe(403);
+  expect.soft((await api('POST', path, { ...request, expectedRev: 1, edits: [edit] })).status).toBe(403);
   const source = {
     fact: { learner: studioLearner, id: target, rev: 1 }, type: 'content.asset', anchor: { kind: 'whole' },
   };
@@ -60,23 +77,20 @@ studioPgTest('MAN-672 暂缓概念后隐藏教材提议，拒绝采纳、手动�
 });
 
 studioPgTest('MAN-672 手动空页和 save_page 空壳、无依据、超块数、超码点及满 20 版均不写入', async db => {
-  const [content] = await loadStudioTestModules('content');
-  const textbook = openTextbook(db, content, { async onFactsChanged() {} });
+  await using book = await bookServer(db);
   const title = '平行线', type = 'content.textbookPage';
-  const block = (id: string) => ({ id, parentId: null, body: { kind: 'text', text: '直线' + id } });
+  const block = (id: string) => paragraph(id, '直线' + id);
   const list = { id: 'list', parentId: null, body: { kind: 'list', order: 'bullet' } };
-  await using http = await startStudioHttp(db, { textbook });
-  const api = studioJsonApi(http.origin);
   for (const blocks of [[], [list]]) {
     const requestId = 'manual-empty-' + blocks.length;
-    const response = await api('POST', '/api/textbooks', { requestId, clientEditSeq: 1, page: { title, blocks } });
+    const response = await book.api('POST', '/api/textbooks', { requestId, clientEditSeq: 1, page: { title, blocks } });
     expect.soft(response.status).toBe(400);
   }
   const page = { title, blocks: [block('a'), block('b')] };
   const refs = [1, 20].map(rev => ({ id: stableId(title, String(rev)), rev, type, epoch: '0' }));
   await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
     for (const { id, rev } of refs)
-      await seedStudioRevisions(tx, tick, id, type, [page, ...Array(rev - 1).fill(page)], ['storage', 'teaching']);
+      await seedStudioRevisions(tx, tick, id, type, [page, ...Array(rev - 1).fill(page)], purpose);
   }));
   const [first, full] = refs;
   const basis: typeof refs = [];
@@ -108,7 +122,7 @@ studioPgTest('MAN-672 手动空页和 save_page 空壳、无依据、超块数�
 it.skipIf(!testDatabaseUrl)('serves nested pages, retains conflicting edits, and scopes reference access', () =>
   withLearnerDatabase(learner, async db => {
     const [content, activity] = await loadStudioTestModules('content', 'activity');
-    const textbook = openTextbook(db, content, { async onFactsChanged() {} });
+    const textbook = openTextbook(db, content, hooks);
     const request = (name: string) => stableId('textbook-request', name);
     const page = (id: string, parentId: string | null, text: string): TextbookBlock => ({ id, parentId, body: { kind: 'text', text } });
     const create = (name: string, title: string, blocks: TextbookBlock[]) => textbook.create({ learner, requestId: request(name), clientEditSeq: 0, page: { title, blocks } });
@@ -170,8 +184,10 @@ it.skipIf(!testDatabaseUrl)('serves nested pages, retains conflicting edits, and
 
     let url = 'http://127.0.0.1:3425/v1';
     let seenPurpose: string | undefined;
-    const tbGen = openTextbook(db, content, { async onFactsChanged() {} }, undefined, undefined, {
-      loadProvider: async () => ({ ...mockProviderSettings({ id: 'm', baseUrl: url, model: 'm', reasoningEffort: 'low', apiKey: '' }), allowSearch: false }),
+    const loadProvider = async () =>
+      mockProviderSettings({ id: 'm', baseUrl: url, model: 'm', reasoningEffort: 'low', apiKey: '' });
+    const tbGen = openTextbook(db, content, hooks, undefined, undefined, {
+      loadProvider,
       authorTextbook: async (c, opts) => {
         seenPurpose = opts?.authority?.purpose;
         return { draft: { mode: 'full', title: `${c.topic}精讲`, summary: '摘要', tags: [], sourceIds: [], sections: [
@@ -192,12 +208,7 @@ it.skipIf(!testDatabaseUrl)('serves nested pages, retains conflicting edits, and
     expect(seenPurpose).toBe('teaching');
     expect(generated).toMatchObject({ title: '极限精讲', undo_token: expect.any(String) });
     // S1: real authorTextbookWithModel path enforces live TextbookEvidenceAuthority on mid-run memoryHold.
-    const tbReal = openTextbook(db, content, { async onFactsChanged() {} }, undefined, undefined, {
-      loadProvider: async () => ({
-        ...mockProviderSettings({ id: 'm', baseUrl: url, model: 'm', reasoningEffort: 'low', apiKey: '' }),
-        allowSearch: false,
-      }),
-    });
+    const tbReal = openTextbook(db, content, hooks, undefined, undefined, { loadProvider });
     const holdFetch = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async () => {
       await studioHost(db, { learner }).lockedTx(tx => tx.withLearnerWrite(tick =>
         seedStudioFact(
@@ -221,22 +232,19 @@ it.skipIf(!testDatabaseUrl)('serves nested pages, retains conflicting edits, and
   }));
 
 studioPgTest('统一采纳从待审教材候选推断选区，错误选择不终结提议，重放只写一版', async db => {
-  const [content] = await loadStudioTestModules('content');
-  const { send, sendAs } = studioTestCommands(db, [content], 'book-review', 'teaching');
+  await using book = await bookServer(db);
+  const { api, textbook } = book;
   const id = stableId('book-review', 'page');
-  const body = { kind: 'text', text: '例题' };
-  const intro = { id: 'intro', parentId: null, body };
-  await send('content.createTextbookPage', 'create', {
-    id, clientEditSeq: 0, purpose: ['storage', 'teaching'], page: { title: '教材', blocks: [intro] },
-  });
-  const edit = { kind: 'insert_after', blockId: 'example', afterId: intro.id, body };
-  const { commandId } = await sendAs('content.reviseTextbookPage', 'suggest', {
-    id, expectedRev: 1, clientEditSeq: 1, edits: [edit],
-  }, 'companion');
-  const textbook = openTextbook(db, content, { async onFactsChanged() {} });
-  await using http = await startStudioHttp(db, { textbook });
-  const api = studioJsonApi(http.origin);
+  const intro = paragraph('intro', '例题');
+  await book.create(id, '教材', [intro]);
+  const edit = { kind: 'insert_after', blockId: 'example', afterId: intro.id, body: intro.body };
+  const { commandId } = await book.suggest(id, 1, edit);
   const accept = (input: unknown) => api('POST', '/api/proposals/' + commandId + '/accept', input);
+  const legacy = `/api/textbooks/${id}/proposals/${commandId}`;
+  expect((await api('POST', legacy, {})).status).toBe(400);
+  expect((await api('POST', legacy.replace(id, stableId('other-page')), { blockIds: [] })).status).toBe(404);
+  const relation = '/api/workspace/relations/proposals/' + commandId;
+  expect((await api('POST', relation, { decision: 'reject' })).status).toBe(404);
   for (const blockIds of [[], null, 'example', ['unknown'], ['example', 'example']]) {
     expect((await accept({ blockIds })).status).toBe(400);
   }
@@ -245,7 +253,111 @@ studioPgTest('统一采纳从待审教材候选推断选区，错误选择不终
   const result = await accept({});
   expect(result).toMatchObject({ status: 200, body: { status: 'applied', blockIds: ['example'], result: { id, rev: 2 } } });
   expect(await accept({})).toEqual(result);
+  expect(await api('POST', legacy, { blockIds: ['example'] })).toEqual(result);
   expect(await textbook.get({ learner: studioLearner, id })).toMatchObject({
-    rev: 2, blocks: [intro, { id: 'example', body }],
+    rev: 2, blocks: [intro, { id: 'example', body: intro.body }],
   });
+  const next = await book.suggest(id, 2, { ...edit, blockId: 'another' });
+  const applied = await textbook.proposal({ learner: studioLearner, id }, next.commandId, 'accept');
+  const token = applied.result?.undo_token;
+  expect(token).toEqual(expect.any(String));
+  await textbook.undo({ learner: studioLearner, id }, token);
+  expect((await api('GET', legacy)).body).toMatchObject({ status: 'applied', result: { rev: 2 } });
+});
+
+studioPgTest('MAN-465/466/470/172 选页、纠正、确认、撤回与跨端草稿', async db => {
+  const learner = studioLearner;
+  using cleanup = { [Symbol.dispose]: openStudioTestConfig('textbook-original-', {}, { intake: true }).close };
+  await using book = await bookServer(db);
+  const { api, textbook } = book;
+  const [capture] = await loadStudioTestModules('capture');
+  const intake = openIntake(db, capture, book.content);
+  const id = factId(stableId('book'));
+  const path = '/api/textbooks/' + id, proposals = path + '/proposals';
+  const quote = '溶液是混合物。', title = '化学笔记';
+  const original = await intake.capture({ requestId: 'book-source', deletionWatermark: '0', purposePreset: 'learning',
+    title, filename: 'book.txt', bytes: Buffer.from(quote) });
+  if (!('id' in original)) throw Error();
+  const material = factId(original.id);
+  const ask = (fields = {}) => api('POST', '/api/materials/' + material + '/interrogate', {
+    action: 'quote', requestId: 'selection', quote, start: 0, materialRev: 1, intakeRev: original.revision, ...fields,
+  });
+  expect((await ask()).body).toMatchObject({ kind: 'choose', pages: [] });
+  const intro = paragraph('a', '惯性');
+  const create = (id: string, title: string) => book.create(id, title, [intro]);
+  await create(id, '物理');
+  for (const action of ['compare', 'quote']) {
+    expect((await ask({ action })).body).toMatchObject({ kind: 'choose', pages: [{ id, rev: 1 }] });
+  }
+  const peer = stableId('same-title');
+  await create(peer, title);
+  expect((await ask({ action: 'compare' })).body).toMatchObject({ kind: 'compare', pageId: peer });
+  await create(stableId('ambiguous'), title);
+  expect((await ask()).body).toMatchObject({ kind: 'choose' });
+  await mutateFactAccess(db, peer, { purpose: ['storage'], bumpEpoch: true });
+  for (const page of [{ pageId: peer, pageRev: 1 }, { pageId: id, pageRev: 2 }])
+    expect(await ask(page)).toMatchObject({ status: 409, body: { code: 'target_revision_changed' } });
+  expect((await api('GET', proposals)).body).toMatchObject({ proposals: [] });
+  const { proposalId } = (await ask({ pageId: id, pageRev: 1 })).body;
+  const review = proposals + '/' + proposalId;
+  const accept = '/api/proposals/' + proposalId + '/accept';
+  const preview = (await api('GET', review)).body;
+  expect(preview).toMatchObject({ status: 'proposed', quote: { changed: false } });
+  const fix = (rev: number, text: string) => intake.correct({
+    materialId: material, expectedRev: original.revision + rev - 1, requestId: 'book-correct-' + rev, text,
+  });
+  await fix(1, '前言。' + quote);
+  expect((await api('GET', review)).body.quote).toMatchObject({ changed: false });
+  expect((await ask()).body).toMatchObject({ code: 'source_revision_changed' });
+  await fix(2, quote + quote);
+  const repeated = (await api('GET', review)).body.quote;
+  expect(repeated).toMatchObject({ changed: true, ambiguous: true, confirmation: expect.any(String) });
+  const blockIds = [preview.items[0]!.edit.blockId];
+  expect((await api('POST', accept, {})).status).toBe(409);
+  await fix(3, '又一次更正。');
+  expect((await api('POST', review, { blockIds, retainHistorical: repeated.confirmation })).status).toBe(409);
+  expect((await api('GET', path)).body).toMatchObject({ rev: 1, blocks: [{ id: 'a' }] });
+  const retainHistorical = (await api('GET', review)).body.quote.confirmation;
+  const applied = await api('POST', review, { blockIds, retainHistorical });
+  expect(applied.body).toMatchObject({ status: 'applied', result: { rev: 2 } });
+  const linked = await ask({ action: 'compare', materialRev: 4, intakeRev: original.revision + 3, quote: '又一次更正。' });
+  expect(linked.body).toMatchObject({ kind: 'compare', pageId: id });
+  const undo = () => api('POST', path + '/undo', { undo_token: applied.body.result.undo_token });
+  for (const run of ['initial', 'replay']) expect((await undo()).body, run).toMatchObject({ ref: { rev: 3 } });
+  expect((await api('GET', review)).body.result).toEqual({ id, rev: 2 });
+  expect((await api('GET', path + '?rev=2')).body).toMatchObject({
+    blocks: [{ id: 'a' }, { body: { text: quote } }],
+    basis: expect.arrayContaining([
+      expect.objectContaining({ id: material, rev: 1 }),
+      expect.objectContaining({ type: 'activity.intakeDocument', rev: original.revision }),
+    ]),
+  });
+  const draft = { requestId: 'device-two', expectedRev: 1, clientEditSeq: 8,
+    edits: [{ kind: 'rewrite', blockId: 'a', body: { kind: 'text', text: '牛顿第一定律' } }] };
+  const clash = await api('POST', path, draft);
+  expect(clash).toMatchObject({ status: 409, body: { conflictId: expect.any(String) } });
+  const { conflictId } = clash.body;
+  expect((await api('POST', path + '/draft', draft)).body.conflictId).toBe(conflictId);
+  expect((await api('GET', path + '/conflicts')).body).toMatchObject({
+    drafts: [{ conflictId, base: 1, edit: draft.edits[0], original: intro }],
+  });
+  for (const purpose of ['storage', 'teaching', 'research']) {
+    const types = ['content.textbookConflict'];
+    const ids = await db.tx({ learner }, tx => listFactIds(tx, { types, purpose }));
+    expect(ids).toEqual(purpose === 'storage' ? [conflictId] : []);
+  }
+  await expect(textbook.conflicts({ learner, id, purpose: 'teaching' })).rejects.toMatchObject({ status: 403 });
+  const merge = { ...draft, requestId: 'merge-device-two', clientEditSeq: 9, expectedRev: 3, conflictId };
+  expect(await api('POST', path, merge)).toMatchObject({ status: 200, body: { rev: 4 } });
+  expect((await api('GET', path + '/conflicts')).body).toEqual({ id, drafts: [] });
+  expect((await api('GET', proposals)).body).toMatchObject({ proposals: [{ proposalId, status: 'reverted' }] });
+  const another = await api('POST', path, { ...draft, requestId: 'third-device', clientEditSeq: 10 });
+  const discard = path + '/conflicts/' + another.body.conflictId + '/discard';
+  expect((await api('POST', discard, {})).status).toBe(200);
+  expect((await api('GET', path + '/conflicts')).body).toEqual({ id, drafts: [] });
+  expect((await api('GET', path)).body).toMatchObject({ rev: 4, blocks: [{ body: draft.edits[0]!.body }] });
+  await mutateFactAccess(db, material, { purpose: ['storage'], bumpEpoch: true });
+  expect((await api('GET', proposals)).body).toMatchObject({ proposals: [] });
+  expect((await api('GET', review)).status).toBe(403);
+  expect((await api('POST', review, { blockIds, retainHistorical })).status).toBe(403);
 });

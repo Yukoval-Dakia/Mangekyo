@@ -175,7 +175,18 @@ function resolveCanonicalRedirect(pathname: string, path: string, search: string
   if (path !== pathname && !legacy) return path + search + location.hash;
   if (path === '/classroom/first45') return '/classroom';
   const tbMatch = path.match(/^\/textbooks\/([^/]+)$/);
-  if (tbMatch && tbMatch[1] !== 'page') return `/textbooks/page#textbook=${encodeURIComponent(tbMatch[1]!)}`;
+  if (tbMatch && tbMatch[1] !== 'page') {
+    const anchor = new URLSearchParams(location.hash.slice(1));
+    if (!anchor.has('textbook')) {
+      anchor.set('textbook', tbMatch[1]!);
+      const query = new URLSearchParams(search);
+      for (const key of ['rev', 'block', 'warmStart', 'warmRev']) {
+        const value = query.get(key);
+        if (value !== null && !anchor.has(key)) anchor.set(key, value);
+      }
+    }
+    return `/textbooks/page${search}#${anchor}`;
+  }
   if (path === '/materials') {
     const q = new URLSearchParams(search);
     if (q.get('tab') === 'classroom' || q.get('view') === 'classroom') {
@@ -204,9 +215,12 @@ function App() {
     const target = new URL(href, location.origin);
     const nextUrl = target.pathname + target.search + target.hash;
     const samePath = target.pathname === location.pathname;
+    const changedChapter = samePath && target.pathname === '/textbooks/page' && target.search === location.search &&
+      target.hash !== location.hash;
     if (replace) history.replaceState(null, '', nextUrl);
     else if (!samePath || target.search !== location.search || target.hash !== location.hash) history.pushState(null, '', nextUrl);
     setRouteState(prev => ({ pathname: target.pathname, search: target.search, seq: prev.seq + 1 }));
+    if (changedChapter) window.dispatchEvent(new HashChangeEvent('hashchange'));
     if (!target.hash && !samePath) window.scrollTo(0, 0);
   }, []);
 
@@ -246,7 +260,7 @@ function App() {
   const [textbookVersion, setTextbookVersion] = useState(0);
   const [notice, setNotice] = useState('');
   const opener = useRef<HTMLElement | null>(null);
-  const posttest = path === '/today' ? searchParams.get('posttest') : null;
+  const posttest = path === '/today' ? searchParams.get('posttest') || null : null;
   const [captureRequest, requestCapture] = useState(0);
   const [aiActivityRequest, setAiActivityRequest] = useState(0);
   const [companionCitation, setCompanionCitation] = useState<CompanionCiteState | undefined>(undefined);
@@ -361,6 +375,7 @@ function App() {
     } else {
       content = (
         <TodaySurface
+          posttests={<Suspense fallback={null}><RetentionPosttests /></Suspense>}
           key={surfaceKey} mode={mode} {...(duration ? { duration } : {})}
           emptyLibrary={Boolean(
             onboarding.data && !onboarding.data.hasDisciplines && !onboarding.data.hasConcepts &&
@@ -397,10 +412,13 @@ function App() {
     content = <p role="status">正在打开词书…</p>;
   } else if (path === '/memorize/session') {
     content = <MemorizePage key={routeKey} search={routeState.search} onNavigate={navigate} />;
-  } else if (path === '/textbooks' || path.startsWith('/textbooks/')) {
+  } else if (path.startsWith('/textbooks/') && path !== '/textbooks/page') {
+    content = <p role="status">正在定位教材章节…</p>;
+  } else if (path === '/textbooks' || path === '/textbooks/page') {
     content = (
       <Suspense fallback={<p role="status">正在打开教材…</p>}>
-        <StudioTextbooks key={textbookVersion} openAccess={() => open('textbook-access')} openGoal={() => open('goal')} editor={path !== '/textbooks'} />
+        <StudioTextbooks key={`${textbookVersion}:${routeKey}`} openAccess={() => open('textbook-access')}
+          openGoal={() => open('goal')} editor={path !== '/textbooks'} />
       </Suspense>
     );
   } else if (path === '/intake') {
@@ -424,7 +442,8 @@ function App() {
           {!paperDetail && (
             <a className="text-button" href={`/papers/${id}/print`}>打开打印版</a>
           )}
-          <WorkbookSurface key={id} paperId={id} printHref={`/papers/${id}/print`} onCiteToCompanion={citeWorkbookToCompanion} onNavigateQuestion={navigate} modelSettings={settings} />
+          <WorkbookSurface key={routeKey} paperId={id} printHref={`/papers/${id}/print`}
+            onCiteToCompanion={citeWorkbookToCompanion} onNavigateQuestion={navigate} modelSettings={settings} />
         </>
       );
     }

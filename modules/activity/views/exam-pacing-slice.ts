@@ -24,10 +24,12 @@ export type ExamPacingFormalReader = (
 ) => Promise<ExamPacingFormalResult>;
 export type GatheredExamPacingSlice = {
   readonly slice: CanonicalEvidenceSliceV1;
+  readonly historyComplete: boolean;
   readonly checked: readonly {
     readonly attemptId: FactId; readonly attemptRev: Revision; readonly attemptEpoch: string;
     readonly paperId: FactId; readonly paperRev: Revision; readonly paperEpoch: string;
     readonly gradeRefs?: readonly string[];
+    readonly formalComplete?: boolean;
   }[];
 };
 
@@ -85,14 +87,14 @@ export async function gatherExamPacingSlice(
       // Exclude focused practice before LIMIT so it cannot displace a comparable full sitting.
       jsonClauses: [{ field: 'focusIds', op: 'inOrMissing', values: [] }],
       ...(paperIdFilter !== undefined ? { jsonField: ['paperId', paperIdFilter] as const } : {}),
-      order: 'created_desc', limit,
+      order: 'created_desc', limit: limit + 1,
     }, true),
     readClockOrZero(tx),
   ]);
   const events: EvidenceEventV1[] = [];
   const checked: GatheredExamPacingSlice['checked'][number][] = [];
   let maxOccurredAt = new Date().toISOString();
-  for (const { id } of candidates) {
+  for (const { id } of candidates.slice(0, limit)) {
     const attemptFact = await openFactOrNull(read, id, { mode: 'following' }, isUnavailableError);
     if (!attemptFact || attemptFact.type !== workbookAttemptType) continue;
     const attempt = tryOr(() => workbookAttempt(attemptFact.value));
@@ -118,13 +120,14 @@ export async function gatherExamPacingSlice(
     checked.push({
       attemptId: attemptFact.ref.id, attemptRev: attemptFact.ref.rev, attemptEpoch: attemptFact.accessEpoch,
       paperId: paperRef.id, paperRev: paperRef.rev, paperEpoch: verified.paperFact.accessEpoch,
+      ...(completeFormal && { formalComplete: true }),
       ...(appeals.size ? { gradeRefs: gradeRefsOf(appeals) } : {}),
     });
   }
   events.sort((a, b) => a.occurred_at.localeCompare(b.occurred_at) || a.ref.localeCompare(b.ref));
   return {
     slice: { clock_watermark: clock, as_of_at: maxOccurredAt, events, constraints: { budget_min: null, locks: [], deadlines: [] }, candidate_pool: [] },
-    checked,
+    checked, historyComplete: checked.length === candidates.length,
   };
 }
 

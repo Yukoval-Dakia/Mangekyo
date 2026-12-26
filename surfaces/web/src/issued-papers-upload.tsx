@@ -105,7 +105,11 @@ export function PaperReturnUpload({ issuanceId, pageCount, originals, retryId, b
       }
       const page = photo ? await readPaperPage(photo, issuanceId, pageCount).catch(() => 'unknown' as const) : 'unknown';
       if (page === 'mismatch') setError('照片与这份纸卷不符。请核对发行记录，或用下方「交回手写 PDF」按标记回收。');
-      else setSelection({ input, page: pageCount === 1 ? 1 : page });
+      else {
+        if (page === 'unknown' && pageCount === 1 && photo?.type.startsWith('image/'))
+          setError('未能核对图片上的页码。可缩小照片或重拍，或自行核对后交回。');
+        setSelection({ input, page: pageCount === 1 ? 1 : page });
+      }
     } catch (failure) {
       setError(formatLearnerError(failure, '暂时无法读取这份原图。'));
     } finally {
@@ -188,7 +192,7 @@ export function PaperReturnUpload({ issuanceId, pageCount, originals, retryId, b
           )}
           {selection.page === 'unknown' ? (
             <>
-              <span>没认出页码，点选这一页交回</span>
+              <span>未识别出页码。可缩小照片或重拍，也可手选页码交回。</span>
               <ConnectedGroup size="sm" role="group" ariaLabel="选择页码并交回" value="" onChange={next => void send(Number(next))}
                 options={Array.from({ length: pageCount }, (_, i) => ({
                   value: String(i + 1), label: `第 ${i + 1} 页`, disabled: locked,

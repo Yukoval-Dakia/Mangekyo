@@ -65,10 +65,12 @@ export function createPosttestWriter(writeCommand: (tx: DbTransaction, request: 
     async start(tx: DbTransaction, data: Omit<Issuance, 'startedAt' | 'condition'>, paper: WorkbookPaper, notBefore: string) {
       const id = posttestIdFor(data.forecastId);
       const read = reader(tx);
+      const startedAt = new Date().toISOString();
+      if (startedAt < notBefore || startedAt >= data.through) throw new RequestError(409, '当前时间不在保持预测的观察窗口内。');
       if (!(await openFactOrNull(read, id, { mode: 'following' }, isFactNotFound))) {
-        const startedAt = new Date().toISOString();
-        if (startedAt < notBefore || startedAt >= data.through) throw new RequestError(409, '当前时间不在保持预测的观察窗口内。');
         await write(tx, issuePosttestCommand, id, { ...data, startedAt, condition: closedPosttest });
+      } else if (await openFactOrNull(read, posttestAttemptFor(id), { mode: 'following' }, isFactNotFound)) {
+        throw new RequestError(409, '此次后测已经交卷。');
       }
       const {
         fact: { ref },
@@ -104,7 +106,7 @@ export function createPosttestWriter(writeCommand: (tx: DbTransaction, request: 
         }
       } else {
         const submittedAt = new Date().toISOString();
-        if (submittedAt < issuance.startedAt || submittedAt > issuance.through) throw new RequestError(409, '交卷超出后测窗口。');
+        if (submittedAt < issuance.startedAt || submittedAt >= issuance.through) throw new RequestError(409, '交卷超出后测窗口。');
         await write(tx, submitWorkbookAttemptCommand, attemptId, {
           paperId: id,
           requestId: attemptId,

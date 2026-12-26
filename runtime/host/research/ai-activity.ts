@@ -1,13 +1,19 @@
 import { iteratePendingProposals } from '@mangekyo/kernel';
 import { projectArtifactMountTrace } from '@mangekyo/teaching/artifact-trace';
 import {
-  createCommandReadContext, FactNotFoundError, factId, isFactUnavailable, listFactIds, listLiveFactRows,
+  createCommandReadContext, FactNotFoundError, factId, isExternalSourceTransientError, isFactUnavailable, listFactIds, listLiveFactRows,
   listWorkByFamily, manifestFactInputs, parseManifest, readable, revalidateManifest, snapshotFactReaders, stableId,
   type ExternalSourceCheck, type FactId, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { readAuthorizedForegroundDigests, type ForegroundDigest } from '@mangekyo/module-activity/views/foreground-digest';
 import { inspectBankQuestion } from '@mangekyo/module-activity/views/iqdb-selection';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
+import { matchingRubricAssessment, rubricAssessmentIdentity } from '@mangekyo/module-activity/views/workbook-assessment-values';
+import { selectWorkbookRubricAssessment } from '@mangekyo/module-activity/views/workbook-operations';
+import {
+  mayAssessItem, workbookAttempt, workbookAttemptType,
+  workbookRubricAssessment, workbookRubricAssessmentType,
+} from '@mangekyo/module-activity/views/workbook-values';
 import { effectBudgetUsage } from '@mangekyo/kernel/host-api';
 import { readActiveExternalSelectionSummary } from '@mangekyo/module-capture/views/external-source';
 import { intakeDocument, intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
@@ -21,13 +27,14 @@ import {
   graphProposalCommands, openPendingGraphProposal,
   openPendingTextbookProposal,
 } from '@mangekyo/module-content/views/knowledge-graph-overview';
-import { loadGraphRefusalState } from '../core/decisions.ts';
+import { loadGraphRefusalState, proposalReviewActions } from '../core/decisions.ts';
 import { createExternalSourceReader, savedExternalSourceWitnesses, verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { purpose as teachingPurpose, slotType } from '../core/identity.ts';
 import { readCurrentQuestionVerification } from '../knowledge/iqdb.ts';
 import { pendingDescription } from '../knowledge/organizer-relations.ts';
 import { reviewQuestionMeta } from '../knowledge/question-meta-review.ts';
-import { createKnowledgeGraphAccess, type ResolvedWorkspaceSource } from '../knowledge/source-read.ts';
+import { createKnowledgeGraphAccess, verifyPaperSources, type ResolvedWorkspaceSource } from '../knowledge/source-read.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { readAuthorizedRetention } from '../knowledge/learner-radar.ts';
 import { readOrchestratorSessionView } from './orchestrator-session.ts';
 import { listAiActivityEffects, listAiActivityFeedback, listAiActivityWork } from './research-reads.ts';
@@ -140,17 +147,19 @@ export function projectRetentionHandoff(item: {
   };
 }
 
-async function collectVisible<Row, Item>(rows: readonly Row[], fn: (row: Row) => Promise<Item | undefined>) {
+async function collectVisible<Row, Item>(rows: readonly Row[], fn: (row: Row) => Promise<Item | undefined>, limit = Infinity) {
   const out: Item[] = [];
   for (const row of rows) {
     const item = await fn(row);
     if (item !== undefined) out.push(item);
+    if (out.length >= limit) break;
   }
   return out;
 }
 
 async function authorizeResearchTodoSpec(
   tx: ReadTransaction, readResearch: SnapshotReader, check: ExternalSourceCheck, rawSpec: unknown,
+  held: ReadonlySet<string>,
 ) {
   if (!isRecord(rawSpec)) return undefined;
   const spec = rawSpec as {
@@ -163,6 +172,7 @@ async function authorizeResearchTodoSpec(
   if (!settingsFact || settingsFact.ref.rev !== spec.settingsRevision) return undefined;
   if (!trySync(() => researchSettings(settingsFact.value).enabled)) return undefined;
   for (const ref of [spec.sourceFactRev, ...(Array.isArray(spec.refs) ? spec.refs : [])]) {
+    if (!isUlidToken(ref.id) || held.has(ref.id)) return;
     const opened = await openFollowing(readResearch, factId(ref.id));
     if (
       !opened || opened.ref.rev !== ref.revision || opened.accessEpoch !== ref.accessEpoch ||
@@ -175,11 +185,13 @@ async function authorizeResearchTodoSpec(
 
 async function readWorkActivity(
   tx: ReadTransaction, readStorage: ReadContext, readTeaching: ReadContext, readResearch: SnapshotReader, check: ExternalSourceCheck,
+  nowMs: number,
 ) {
-  const authorize = (spec: unknown) => authorizeResearchTodoSpec(tx, readResearch, check, spec);
+  const held = await listMemoryHolds(tx);
+  const authorize = (spec: unknown) => authorizeResearchTodoSpec(tx, readResearch, check, spec, held);
   const visible = async (id: FactId, first: ReadContext, fallback: ReadContext) =>
     (await openFollowing(first, id)) ?? openFollowing(fallback, id);
-  const workRows = await listAiActivityWork(tx, slotType);
+  const workRows = await listAiActivityWork(tx, slotType, nowMs);
   const completedTodoRows = await listWorkByFamily(tx, {
     families: ['todo', 'routed_todo'],
     states: ['satisfied', 'unavailable'],
@@ -195,6 +207,7 @@ async function readWorkActivity(
   const running = await collectVisible(workRows.rows, async row => {
     const { kind, label } = classifySlot(row.slot_type);
     let title = label;
+    let href: string | undefined;
     let workerProfile: string | null = null;
     if (row.slot_type === slotType) {
       if (!isUlidToken(row.slot_key)) return;
@@ -205,6 +218,37 @@ async function readWorkActivity(
       if (!authorized) return;
       title = authorized.goal;
       workerProfile = authorized.workerProfile;
+      if (row.state === 'blocked') href = '/me?section=models';
+    } else if (row.slot_type === workbookRubricAssessmentType) {
+      const scope = isRecord(row.scope_keys) ? row.scope_keys : undefined;
+      if (!scope || !isUlidToken(scope.attemptId) || !isUlidToken(scope.paperId)) return;
+      const attemptId = factId(scope.attemptId), paperId = factId(scope.paperId);
+      if (held.has(attemptId) || held.has(paperId)) return;
+      const submission = await openFollowing(readStorage, attemptId);
+      if (submission?.type !== workbookAttemptType) return;
+      const attempt = trySync(() => workbookAttempt(submission.value));
+      if (!attempt || attempt.paperId !== paperId) return;
+      const question = attempt.paper.questions.find(q => q.kind === 'rubric' &&
+        stableId(...rubricAssessmentIdentity(attemptId, q)) === row.slot_key);
+      if (question?.kind !== 'rubric' || (scope.questionId && scope.questionId !== question.id) ||
+          question.conceptIds?.some(id => held.has(id)) || !attempt.answers[question.id] ||
+          (attempt.assessmentConsent !== undefined && !mayAssessItem(attempt.assessmentConsent, question.id))) return;
+      const selected = await selectWorkbookRubricAssessment(tx, paperId, attemptId, attempt, question.id);
+      if (selected.state !== 'ready' || selected.assessmentId !== row.slot_key ||
+          selected.manifest.inputs.some(i => i.kind === 'fact' && held.has(i.id))) return;
+      const current = row.state === 'blocked' ? workRows.effective.get(row.slot_key) : undefined;
+      if (current?.effectiveTick && BigInt(current.effectiveTick) >= BigInt(row.requested_tick)) {
+        const grade = trySync(() => workbookRubricAssessment(current.value));
+        const manifest = trySync(() => parseManifest(current.manifest));
+        if (grade && matchingRubricAssessment(attempt, question, grade, attemptId) &&
+            manifest?.inputs.some(i => i.kind === 'fact' && i.id === attemptId && i.rev === submission.ref.rev &&
+              i.accessEpoch === submission.accessEpoch) && (await revalidateManifest(tx, manifest)).kind === 'valid') return;
+      }
+      if (!await verifyPaperSources(tx, attempt.paper, {
+        recipient: 'workspace', purpose: 'storage', ownerExternalRead: true, held, maySend: fact => !held.has(fact.ref.id),
+        readExternalWitness: fact => verifyExternalSourceFact(tx, fact, 'storage', check),
+      }, question.id)) return;
+      href = `/papers/${paperId}?${new URLSearchParams({ attempt: attemptId, item: question.id })}`;
     } else if (row.slot_type === 'capture.cloudIntake') {
       if (!isUlidToken(row.slot_key) || !(await openFollowing(readStorage, factId(row.slot_key)))) return;
     } else {
@@ -219,6 +263,7 @@ async function readWorkActivity(
       kind,
       slotType: row.slot_type,
       slotKey: row.slot_key,
+      ...(href && { href }),
       deriver: row.deriver,
       state: stateOf(row),
       title,
@@ -228,7 +273,7 @@ async function readWorkActivity(
       chainId: row.chain_id,
       hopCount: row.hop_count,
     };
-  });
+  }, 48);
   const todoHandoffs = await collectVisible(completedTodoRows.rows, async (row): Promise<AiHandoffItem | undefined> => {
     const auth = await authorize(row.spec);
     if (!auth) return;
@@ -407,11 +452,6 @@ function endpointLabel(source: ResolvedWorkspaceSource) {
   return safeSlice(typeof prompt === 'string' && prompt.trim() || source.title, 96);
 }
 
-const reviewActions = (id: string) => {
-  const action = (decision: 'accept' | 'reject') => ({ method: 'POST' as const, path: `/api/proposals/${id}/${decision}` });
-  return { accept: action('accept'), reject: action('reject') };
-};
-
 async function readProposals(
   tx: ReadTransaction, readStorage: ReadContext, readTeaching: ReadContext, check: ExternalSourceCheck,
 ) {
@@ -450,7 +490,7 @@ async function readProposals(
       pushProp(
         row.id, 'knowledge_edge', row.type, `${endpointLabel(opened.from)} → ${endpointLabel(opened.to)}`,
         `${knowledgeEdgeLabels[entry.edgeKind]} · 来源：知识图谱，${opened.sources.length} 条依据`,
-        entry.toId ?? null, row.created_tick, reviewActions(row.id),
+        entry.toId ?? null, row.created_tick, proposalReviewActions(row.id),
       );
       continue;
     }
@@ -459,7 +499,7 @@ async function readProposals(
       if (!entry) continue;
       pushProp(
         row.id, 'knowledge_edge', row.type, '撤回图谱关系建议', entry.summary,
-        entry.targetId ?? null, row.created_tick, reviewActions(row.id),
+        entry.targetId ?? null, row.created_tick, proposalReviewActions(row.id),
       );
       continue;
     }
@@ -471,8 +511,13 @@ async function readProposals(
       continue;
     }
     if (row.type === 'content.proposeQuestionMeta') {
-      const meta = await reviewQuestionMeta(tx, row.input, held, readTeaching, row.purpose);
-      if (meta) pushProp(row.id, 'question_meta', row.type, meta.title, meta.summary, meta.id, row.created_tick, reviewActions(row.id));
+      const meta = await reviewQuestionMeta(tx, row.input, held, row.purpose, check).catch(error => {
+        if (!isExternalSourceTransientError(error)) throw error;
+        return undefined;
+      });
+      if (meta) pushProp(
+        row.id, 'question_meta', row.type, meta.title, meta.summary, meta.id, row.created_tick, proposalReviewActions(row.id),
+      );
       continue;
     }
     if (row.type === 'content.reviseTextbookPage') {
@@ -487,11 +532,7 @@ async function readProposals(
         `涉及 ${opened.blockCount} 处教材块修订`,
         opened.pageId,
         row.created_tick,
-        {
-          inspect: { method: 'GET', path },
-          accept: { method: 'POST', path },
-          reject: { method: 'POST', path, body: { blockIds: [] } },
-        },
+        { inspect: { method: 'GET', path }, ...proposalReviewActions(row.id) },
       );
       continue;
     }
@@ -576,7 +617,10 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
   );
   const retentionHandoffs = [...retentionData.forecasts, ...retentionData.reconciliations].map(({ view }) => projectRetentionHandoff(view));
   const intakeDecisions = await readIntakeDecisions(tx, readStorage);
-  const { running, todoHandoffs } = await readWorkActivity(tx, readStorage, readTeaching, readers(researchPurpose, () => true), check);
+  const nowMs = Number.isFinite(Date.parse(asOf)) ? Date.parse(asOf) : Date.now();
+  const { running, todoHandoffs } = await readWorkActivity(
+    tx, readStorage, readTeaching, readers(researchPurpose, () => true), check, nowMs,
+  );
   const { researchHandoffs, externalHandoffs } = await readSourceHandoffs(tx, readStorage);
   const foregroundHandoffs = await collectVisible(digests, turns.handoff);
   const { maintenance, usage } = await readEffectActivity(tx, readStorage);
@@ -593,7 +637,6 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
     .sort((l, r) => compareTickDesc(l.tick, r.tick) || r.id.localeCompare(l.id))
     .slice(0, 24);
 
-  const nowMs = Number.isFinite(Date.parse(asOf)) ? Date.parse(asOf) : Date.now();
   const orchestratorSession = await readOrchestratorSessionView(tx, nowMs);
 
   return {

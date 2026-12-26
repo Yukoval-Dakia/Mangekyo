@@ -187,6 +187,7 @@ export function serve(
     ...(onboarding ? [onboardingInterviewRoutePack(onboarding)] : []),
     createKnowledgeRoutePack({
       db,
+      ...opt('pythonHost', pythonHost),
       iqdb,
       textbook,
       relationReview,

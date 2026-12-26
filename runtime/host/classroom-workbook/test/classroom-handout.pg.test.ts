@@ -1,24 +1,25 @@
 import { expect, it, vi } from 'vitest';
 import {
   ExternalSourceUnconfirmedError, factId, listEffectRows, listWorkRows, type Revision,
+  blockWorkForSlot, ExternalSourceUncheckedError, openDurableJobs,
 } from '@mangekyo/kernel/host-api';
 import { buildSubQuestionAsset } from '@mangekyo/module-content/views/asset-contract';
 import { acknowledgeStartedWork, relayPending, type WorkDeliveryLane } from '../../../../kernel/src/work/index.ts';
 import { responseFrame, sseResponse, toolCall } from '../../../../executors/teaching/test/chat.ts';
+import { openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
 import { learningPythonReadLabel } from '@mangekyo/teaching/question-read-receipts';
 import { presentationTool } from '@mangekyo/teaching/workspace-tools';
 import { presentationCatalog } from '../../../../surfaces/shared/presentation/index.ts';
-import { openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import { selectedSource } from '../../companion/test/fixtures/selected-source.ts';
 import {
-  localTeachingModel, questionAssessmentContract, simpleQuestionAsset, studioPgTest,
+  localTeachingModel, lockedWrite, questionAssessmentContract, simpleQuestionAsset, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
-import { externalSourceRecipient } from '../../core/external-source-host.ts';
-import { externalTeachingRecipients } from '../../core/settings.ts';
 import {
   readVerificationContext, readyVerification, seedVerification,
 } from '../../companion/test/fixtures/question-verification.ts';
+import { externalSourceRecipient } from '../../core/external-source-host.ts';
+import { externalTeachingRecipients } from '../../core/settings.ts';
 import { openStudio, getSession } from '../../companion/sessions.ts';
 import { prepareSessionEvents } from '../../companion/stream.ts';
 import { teach } from '../../companion/teach.ts';
@@ -32,7 +33,7 @@ import { packCandidates } from '@mangekyo/module-plan/views/offline-pack';
 import { interactiveCheck, interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import {
-  learningToolsMethod, stableId, studioHost, studioLearner, studioModule, teachingRead,
+  learningToolsMethod, slotType, stableId, studioHost, studioLearner, studioModule, teachingRead,
 } from '../../core/identity.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
@@ -50,8 +51,17 @@ const sampleArtifactView = {
   fallback: '入射角超过临界角时折射光消失，发生全反射。',
   sections: [{ id: 's1', title: '光路', layout: 'stack', nodes: [{ kind: 'text', id: 'n1', text: '拖动入射角观察。' }] }],
 };
-const withClassroomDatabase = (run: Parameters<typeof withLearnerDatabase>[1]) =>
-  withLearnerDatabase(studioLearner, run, { postgres: Boolean(testDatabaseUrl) });
+type Db = Parameters<typeof openClassrooms>[0];
+const withClassroomDatabase = (run: (db: Db, env: Awaited<ReturnType<typeof classroomSetup>>) => Promise<void>) =>
+  withLearnerDatabase(studioLearner, async db => run(db, await classroomSetup(db)), {
+    postgres: Boolean(testDatabaseUrl),
+  });
+async function classroomSetup(db: Db) {
+  const activity = await studioModule('activity');
+  const hooks = createStudioCommandHooks();
+  const write = factWriter(db, { learner: studioLearner, purpose: 'storage' });
+  return { activity, hooks, write, rooms: openClassrooms(db, activity, hooks) };
+}
 const question = {
   kind: 'question', title: 'q', snapshot: { prompt: '1+1', kind: 'short-answer' }, gradingKey: { expected: '2' },
 };
@@ -60,9 +70,7 @@ const holdFact = (id: ReturnType<typeof factId>, target: string) => ({
 });
 
 it('MAN-672 · 仅存储或暂缓的材料不能经概念依据进入课堂，解缓后也不补记证据', async () => {
-  await withClassroomDatabase(async db => {
-    const rooms = openClassrooms(db, await studioModule('activity'), createStudioCommandHooks());
-    const write = factWriter(db, { learner: studioLearner, purpose: 'storage' });
+  await withClassroomDatabase(async (db, { rooms, write }) => {
     const type = 'activity.textMaterial';
     const hold = factId(stableId('basis-hold'));
     const targets = ['private', 'held'].map(key => factId(stableId('basis-material', key)));
@@ -98,9 +106,7 @@ it('MAN-672 · 仅存储或暂缓的材料不能经概念依据进入课堂，�
 });
 
 it('MAN-672 · 课堂按真实概念取证，撤回或暂缓后不可再用', async () => {
-  await withClassroomDatabase(async db => {
-    const rooms = openClassrooms(db, await studioModule('activity'), createStudioCommandHooks());
-    const write = factWriter(db, { learner: studioLearner, purpose: 'storage' });
+  await withClassroomDatabase(async (db, { rooms, write }) => {
     const [a, b, saved] = [factId(stableId('s3-a')), factId(stableId('s3-b')), factId(stableId('s3-saved'))];
     await write([a, b, saved].map(id => ({
       kind: 'create', id, factType: 'content.asset', purpose: id === saved ? ['storage'] : ['teaching'],
@@ -138,11 +144,8 @@ it('MAN-672 · 课堂按真实概念取证，撤回或暂缓后不可再用', as
 }, 30_000);
 
 it('preserves a read-only V2 block through classroom edits, question submission, textbook distillation and archive', async () => {
-  await withClassroomDatabase(async db => {
-    const [activity, content] = await Promise.all([studioModule('activity'), studioModule('content')]);
-    const hooks = createStudioCommandHooks();
-    const rooms = openClassrooms(db, activity, hooks);
-    const textbook = openTextbook(db, content, hooks);
+  await withClassroomDatabase(async (db, { rooms, hooks }) => {
+    const textbook = openTextbook(db, await studioModule('content'), hooks);
 
     const prepped = await rooms.prepInBackground({
       requestId: 'prep-cls-e2e-001', topic: '光的全反射与临界角', minutes: 20, jobId: 'job-prep-001',
@@ -225,9 +228,7 @@ it('preserves a read-only V2 block through classroom edits, question submission,
 }, 30_000);
 
 it('unblocks explanation presentation progression, preserves helpExposed, guards unanswered spoilers & resolves sessionId', async () => {
-  await withClassroomDatabase(async db => {
-    const activity = await studioModule('activity');
-    const rooms = openClassrooms(db, activity, createStudioCommandHooks());
+  await withClassroomDatabase(async (db, { activity, rooms }) => {
     const bankQuestionId = factId(stableId('iqdb-q', 'total-reflection-01'));
 
     const prepped = await rooms.prepInBackground({
@@ -363,8 +364,11 @@ it('MAN-569 首课校验角色、复述与 MKX 编译并保留自由编排', () 
 });
 
 it('MAN-569 课堂追问只读当轮版本与既有作答', async () => {
-  await withClassroomDatabase(async db => {
-    const rooms = openClassrooms(db, await studioModule('activity'), createStudioCommandHooks()), q = (id: string, prompt: string, expected: string) => ({ id, kind: 'question', title: id, snapshot: { prompt, kind: 'short-answer' }, gradingKey: { expected, explanation: prompt + '解析' } });
+  await withClassroomDatabase(async (db, { rooms }) => {
+    const q = (id: string, prompt: string, expected: string) => ({
+      id, kind: 'question', title: id, snapshot: { prompt, kind: 'short-answer' },
+      gradingKey: { expected, explanation: prompt + '解析' },
+    });
     const prep = (requestId: string, blocks: unknown[]) => rooms.prepInBackground({ requestId, topic: '同名', minutes: 10, blocks });
     const [a, b] = await Promise.all([
       prep('focus-room-a-001', [{ id: 'e1', kind: 'explanation', title: '讲解', markdown: '甲的讲解', teachBack: '请复述' }, q('q', '甲题', '1'), q('q2', '甲题2', '9'), { id: 'later', kind: 'explanation', title: '后文', markdown: '尚未展示' }]),
@@ -393,13 +397,11 @@ it('MAN-569 课堂追问只读当轮版本与既有作答', async () => {
 }, 30_000);
 
 it('MAN-140: auto-detects Day-1 first lesson, persists 3-min <=3-block micro-lesson into activity & cognition@6.1, and exits Day-1 mode after completion', async () => {
-  await withClassroomDatabase(async db => {
-    const activity = await studioModule('activity');
-    const rooms = openClassrooms(db, activity, createStudioCommandHooks());
+  await withClassroomDatabase(async (db, { rooms, write }) => {
     const conceptId = factId(stableId('man140-concept', 'inertia'));
 
     expect(await isLearnerDay1FirstLesson(db)).toBe(true);
-    await factWriter(db, { learner: studioLearner, purpose: 'storage' })([
+    await write([
       { kind: 'create', id: factId(stableId('man140-goal', 'day1')), factType: 'activity.studyGoal',
         purpose: ['storage'], data: { text: '搞懂牛顿第二定律受力分析', status: 'active' } },
       { kind: 'create', id: conceptId, factType: 'content.asset', purpose: ['teaching'],
@@ -453,7 +455,7 @@ const m630Lesson = JSON.stringify({
   ],
 });
 async function m630Env(
-  db: Parameters<typeof readVerificationContext>[0], ns: string, model: string, acc: string, title: string,
+  db: Db, ns: string, model: string, acc: string, title: string,
 ) {
   const config = openStudioTestConfig(`${ns}-`);
   const { route, configure } = localTeachingModel(model, acc);
@@ -589,6 +591,7 @@ studioPgTest('MAN-630 课堂按需取证、瘦身挂载、常驻讲义编辑与�
     expect(JSON.parse(toolReplies.t6!)).toMatchObject({ ok: true });
     expect(toolReplies.t6).not.toContain('42');
     const updated = await rooms.get(factId(room!.id));
+    expect(updated).toMatchObject({ started: true, completedBlocks: 0 });
     expect(updated.handout?.blocks.map(b => b.id).slice(0, 3)).toEqual(['b1', 'b2', 'b3']);
     expect(updated.handout?.blocks[3]).toMatchObject({
       kind: 'question', questionRef: { id: qOk, rev: 1, source: 'iqdb' },
@@ -659,6 +662,90 @@ studioPgTest('MAN-630 课堂按需取证、瘦身挂载、常驻讲义编辑与�
   } finally { mock.mockRestore(); config.close(); }
 }, { timeout: 30_000 });
 
+async function queueLesson(db: Db, rooms: ReturnType<typeof openClassrooms>, input: Record<string, unknown>) {
+  const jobs = openDurableJobs(db, {
+    learner: studioLearner, handlers: { classroom_prep: { run: rooms.runPreparation } },
+  });
+  const queued = await rooms.prep(input, jobs);
+  if (queued.mode !== 'queued') throw new Error('未进入备课队列');
+  return { input: queued.job.input, run: () => jobs.executeJob(queued.job.id) };
+}
+
+studioPgTest('MAN-427/546 等待时结课保持首课时长，普通课堂仅已失败首备可在原课幂等恢复', async db => {
+  const { config, route, activity, mk, write } = await m630Env(
+    db, 'retry', 'm-retry', 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7', '重试',
+  );
+  const rooms = (await openStudio(db, activity)).classrooms;
+  let content = m630Lesson;
+  const mock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => sseReply({ content }, route.model, 'stop'));
+  try {
+    const topic = { topic: '数', minutes: 10, route };
+    const first = await rooms.start({ ...topic, requestId: 'first-427' });
+    const second = await rooms.start({ ...topic, requestId: 'second-427', minutes: 20 });
+    const unopened = { minutes: 3, started: false, completedBlocks: 0 };
+    expect((await rooms.listActive()).items).toMatchObject([unopened, unopened]);
+    expect(await rooms.get(factId(second.id))).toMatchObject({ ...unopened, rev: 1 });
+    const { input } = await rooms.prepareJob({ ...topic, minutes: 35, requestId: 'waiting-427' });
+    expect(input).toMatchObject({ minutes: 35, effectiveMinutes: 3 });
+    expect(first).toMatchObject(unopened);
+    await rooms.mutate(factId(first.id), 'finish', { expectedRev: first.rev, requestId: 'finish-427' });
+    expect(await rooms.prepInBackground(input)).toMatchObject({ minutes: 3, completedBlocks: 0 });
+    const page = mk('page'), hold = mk('hold');
+    await write([{ kind: 'create', id: page, factType: 'activity.workspaceEntry', purpose: ['teaching'],
+      data: { kind: 'page', title: '加法', body: '1+1', tags: [], links: [], basis: [] } }], 1);
+    const lesson = { ...topic, currentObject: { kind: 'page', id: page, rev: 1 }, minutes: 20 };
+    const empty = await rooms.start({ ...lesson, requestId: 'empty-546',
+      studyMethodTemplateId: 'worked_faded_independent', studyMethodTemplateVersion: 1 });
+    const id = factId(empty.id);
+    const retry = (requestId = 'retry-546') => rooms.reprepareHandout(id, { expectedRev: empty.rev, requestId });
+    await expect(retry()).rejects.toMatchObject({ status: 409 });
+    for (const status of ['unknown', 'failed']) {
+      await lockedWrite(db, (tx, tick) => blockWorkForSlot(tx, tick, slotType, empty.sessionId, { status }));
+      if (status === 'unknown') await expect(retry()).rejects.toMatchObject({ status: 409 });
+    }
+    expect(await rooms.get(id)).toMatchObject({ generation: 'failed', canRetryStart: true, steps: [] });
+    const calls = mock.mock.calls.length;
+    await write([holdFact(hold, page)], 2);
+    await expect(retry()).rejects.toMatchObject({ status: 404 });
+    await write([{ kind: 'retract', id: hold, expectedRev: 1 as Revision }], 3);
+    const parallel = await Promise.allSettled([retry(), retry('other-tab-546')]);
+    expect(parallel.some(result => result.status === 'fulfilled')).toBe(true);
+    const recovered = await rooms.get(id);
+    expect(recovered.studyMethodPlan).toEqual(empty.studyMethodPlan);
+    expect(recovered.material).toMatchObject({ title: '加法', content: expect.stringContaining('1+1') });
+    expect(recovered).toMatchObject({ id, rev: 2, topic: topic.topic, minutes: 20, handoutReady: true });
+    expect(await retry(parallel[0].status === 'fulfilled' ? 'retry-546' : 'other-tab-546')).toEqual(recovered);
+    await expect(retry('stale-546')).rejects.toMatchObject({ status: 409 });
+    expect(mock.mock.calls.length).toBe(calls + 1);
+    const prep = await queueLesson(db, rooms, { ...topic, requestId: 'long-523', minutes: 35 });
+    content = '{}';
+    expect(await prep.run()).toMatchObject({ status: 'done', result: {
+      minutes: 35, handoutDegraded: true, handoutReady: false, delivery: 'fallback', reason: 'draft_layout',
+    } });
+    const count = mock.mock.calls.length;
+    const draft = await rooms.prepInBackground(prep.input);
+    expect(mock.mock.calls.length).toBe(count);
+    expect(draft).toMatchObject({ handoutDegraded: true, started: false, completedBlocks: 0 });
+    const q = draft.handout!.blocks.find(b => b.kind === 'question')!;
+    const { classroom } = await rooms.submitBlock(factId(draft.id), q.id, { requestId: 'self-523', answer: '2' });
+    content = m630Lesson;
+    const ready = await rooms.reprepareHandout(factId(draft.id), {
+      expectedRev: classroom.rev, requestId: 'reprepare-523',
+    });
+    expect(ready.handout?.blocks.find(b => b.id === q.id)).toMatchObject({ status: 'answered' });
+    expect((await rooms.listActive()).items.find(r => r.id === draft.id)).toMatchObject({ handoutReady: true });
+    const again = await rooms.start({ ...lesson, requestId: 'another-546' });
+    await lockedWrite(db, (tx, tick) => blockWorkForSlot(tx, tick, slotType, again.sessionId, { status: 'failed' }));
+    const recover = (expectedRev: number) =>
+      rooms.reprepareHandout(again.id, { expectedRev, requestId: 'recover-546' });
+    content = '{}';
+    const fallback = await recover(again.rev);
+    expect(fallback).toMatchObject({ handoutDegraded: true, generation: 'ready', material: again.material });
+    content = m630Lesson;
+    expect(await recover(fallback.rev)).toMatchObject({ id: again.id, handoutReady: true, material: again.material });
+  } finally { mock.mockRestore(); config.close(); }
+});
+
 studioPgTest('MAN-630 独立备课接入 C5 classroom_start 掩码、预算省略与失权降级', async db => {
   const { config, route, configure, activity, write, saveQ, readEffects, mk } = await m630Env(
     db, 'm630-c5', 'm-c5', 'd5e08fc2-c334-4ce3-a9a1-1e17229d8519', '备课C5',
@@ -675,9 +762,12 @@ studioPgTest('MAN-630 独立备课接入 C5 classroom_start 掩码、预算省�
     holdFact(mk('ghold'), gHeld),
   ], 1);
   const seenPrompts: string[] = [];
+  await using http = await startStudioHttp(db, {}, { sessions: { classrooms: rooms } });
+  const loopback = globalThis.fetch;
   let onFetch: (() => Promise<void>) | undefined;
   let failFetches = 0;
   const mock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+    if (String(_url).startsWith(http.origin + '/')) return loopback(_url, init);
     seenPrompts.push(JSON.stringify(JSON.parse(String(init?.body)).messages));
     if (onFetch) { const fn = onFetch; onFetch = undefined; await fn(); }
     if (failFetches > 0) { failFetches--; return sseReply({ content: 'bad-json' }, route.model, 'stop'); }
@@ -718,11 +808,33 @@ studioPgTest('MAN-630 独立备课接入 C5 classroom_start 掩码、预算省�
     ], 4);
     await saveQ('qext', qExt, '外源题', '5', 'teaching', extBasis);
     const extSpy = vi.spyOn(ext.connector, 'confirmResourceAccess').mockResolvedValue('authorized');
+    const selected = { ...topic, currentObject: { kind: 'page', id: extPage, rev: 1 }, route };
+    const unconfirmed = { status: 503, responseCode: 'external_source_unconfirmed' };
+    const expire = async () => { extSpy.mockResolvedValue('unconfirmed'); };
+    for (const phase of ['before', 'after']) {
+      const queued = await queueLesson(db, rooms, { ...selected, requestId: 'queue-' + phase });
+      for (const mode of ['start', 'ready', 'job']) {
+        const sent = seenPrompts.length;
+        if (phase === 'before') extSpy.mockResolvedValue('temporary-failure');
+        else onFetch = expire;
+        if (mode === 'job') {
+          expect(await queued.run()).toMatchObject({
+            status: 'failed', error: { status: 503, code: unconfirmed.responseCode },
+          });
+        } else {
+          const input = { ...selected, requestId: mode + '-' + phase };
+          await expect(mode === 'start' ? rooms.start(input) : rooms.prep(input)).rejects.toMatchObject(unconfirmed);
+        }
+        expect(seenPrompts.length).toBe(sent + Number(phase === 'after'));
+        extSpy.mockResolvedValue('authorized');
+      }
+      expect((await rooms.listActive()).items).toEqual([]);
+    }
     const extOk = await prepareLesson(db, 'm630-c5-ext-ok', { ...topic, conceptIds: [ext.ingest.id] }, route);
     expect(extOk?.source).toBe('model');
-    expect((await studioHost(db).snapshot(tx =>
+    await expect(studioHost(db).snapshot(tx =>
       extOk!.check(tx, async () => { throw new ExternalSourceUnconfirmedError(); }),
-    )).contextValid).toBe(false);
+    )).rejects.toMatchObject({ status: 503, responseCode: 'external_source_unconfirmed' });
     const expectedReceipt = {
       surface: 'classroom_start',
       witnesses: expect.arrayContaining([expect.objectContaining({ id: gOk })]),
@@ -740,21 +852,50 @@ studioPgTest('MAN-630 独立备课接入 C5 classroom_start 掩码、预算省�
       'model', { path: 'prep', outcome: 'model' },
     );
     failFetches = 2;
-    const extPrepFb = await rooms.prep({
-      requestId: 'm630-c5-ext-fb', topic: '重备', minutes: 15,
-      currentObject: { kind: 'page', id: extPage, rev: 1 }, route,
-    });
+    const extPrepFb = await rooms.prep({ ...selected, requestId: 'm630-c5-ext-fb', topic: '重备' });
     const extFb = extPrepFb.mode === 'ready' ? extPrepFb.classroom : undefined;
     expect(extFb?.handout?.source).toBe('fallback');
-    await expectHandout(
-      await rooms.reprepareHandout(factId(extFb!.id), { requestId: 'm630-c5-ext-rep', expectedRev: extFb!.rev }),
-      'model', { path: 'reprepare', outcome: 'model', ...expectedReceipt },
-    );
+    const print = () => rooms.print(factId(extFb!.id));
+    const calls = seenPrompts.length;
+    let generation = 0;
+    const race = () => extSpy.mockImplementationOnce(async () => {
+      const suffix = String(++generation);
+      await lockedWrite(db, (tx, tick) => tx.insert('erasure_requests', {
+        learner_id: studioLearner, request_id: mk('erase' + suffix), root_id: mk('unrelated' + suffix),
+        expected_rev: 1, generation: tick, object_removed: true,
+      }));
+      return 'authorized';
+    });
+    race();
+    await expect(print()).rejects.toMatchObject({ ...unconfirmed, cause: expect.any(ExternalSourceUncheckedError) });
+    const preview = () => studioJsonApi(http.origin)('GET', `/api/classrooms/${extFb!.id}/print`);
+    race();
+    const refused = await preview();
+    expect(refused).toMatchObject({ status: 503, body: { code: unconfirmed.responseCode } });
+    expect(JSON.stringify(refused.body)).not.toMatch(new RegExp([extFb!.id, extPage, '电磁感应', '等于二'].join('|')));
+    expect(await preview()).toMatchObject({ status: 200, body: { classroom: { rev: extFb!.rev } } });
+    extSpy.mockResolvedValue('unconfirmed');
+    await expect(print()).rejects.toMatchObject(unconfirmed);
+    const retry = () => rooms.reprepareHandout(factId(extFb!.id), {
+      requestId: 'm630-c5-ext-rep', expectedRev: extFb!.rev,
+    });
+    await expect(retry()).rejects.toMatchObject(unconfirmed);
+    expect(seenPrompts.length).toBe(calls);
+    extSpy.mockResolvedValue('authorized');
+    onFetch = expire;
+    await expect(retry()).rejects.toMatchObject(unconfirmed);
+    expect(seenPrompts.length).toBe(calls + 1);
+    extSpy.mockResolvedValue('authorized');
+    expect(await rooms.get(factId(extFb!.id))).toMatchObject({ rev: extFb!.rev, handoutDegraded: true });
+    const upgraded = await retry();
+    await expectHandout(upgraded, 'model', { path: 'reprepare', outcome: 'model', ...expectedReceipt });
+    expect(seenPrompts.length).toBe(calls + 1);
     const editExt = (requestId: string) => executeEditHandoutBlocksTool(db, started.sessionId, {
       operations: [{ op: 'insert', afterBlockId: 'b1', questionRef: { id: qExt, rev: 1 } }],
     }, { requestId, maySend: externalSourceRecipient(extRecId) }).then(r => JSON.parse(r));
     expect(await editExt('m630-qext-ok')).toMatchObject({ ok: true });
     extSpy.mockResolvedValue('withdrawn');
+    await expect(print()).rejects.toMatchObject({ status: 404 });
     await expectHandout(
       await rooms.prepInBackground({ requestId: 'm630-c5-ext-wd', ...topic }, extOk),
       'fallback', { path: 'prep', outcome: 'fallback', reason: 'context_invalidated' },
@@ -771,13 +912,12 @@ studioPgTest('MAN-630 独立备课接入 C5 classroom_start 掩码、预算省�
       'fallback', { path: 'prep', outcome: 'fallback', reason: 'context_invalidated', digest: ok.context!.digest },
     );
     configure(config, '备课C5', 'r1', 'provider');
-    const jobRes = await rooms.runPreparation({
-      id: 'job-1', kind: 'classroom_prep', requestId: 'm630-c5-job', input: topic,
-      signal: new AbortController().signal, heartbeat: async () => {},
-    } as unknown as Parameters<typeof rooms.runPreparation>[0]);
-    expect(jobRes).toMatchObject({ handoutReady: true, handoutDegraded: false });
-    expect(await readReceipt((await rooms.get(factId(jobRes.id))).sessionId))
-      .toMatchObject({ path: 'prep', outcome: 'model', ...expectedReceipt });
+    const prep = await queueLesson(db, rooms, { ...topic, requestId: 'm630-c5-job' });
+    expect(await prep.run()).toMatchObject({ status: 'done', result: {
+      handoutReady: true, handoutDegraded: false, delivery: 'model', reason: 'completed',
+    } });
+    const room = await rooms.prepInBackground(prep.input);
+    await expectHandout(room, 'model', { path: 'prep', outcome: 'model', ...expectedReceipt });
     expect(seenPrompts.at(-1)).toContain('冲刺电磁感应专题');
   } finally { mock.mockRestore(); config.close(); }
 }, { timeout: 30_000 });

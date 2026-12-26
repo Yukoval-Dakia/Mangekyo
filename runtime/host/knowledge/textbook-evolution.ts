@@ -39,6 +39,15 @@ export function assertTextbookUnheld(
   }
 }
 
+function lessonTitle(topic: string, block: HandoutBlock, blocks: readonly HandoutBlock[]) {
+  const title = block.title.trim();
+  const ordinal = `第 ${blocks.findIndex(item => item.id === block.id) + 1} 段`;
+  if ([...topic].length <= 24) return topic;
+  if (title && [...title].length <= 24)
+    return blocks.some(item => item.id !== block.id && item.title.trim() === title) ? `${title} · ${ordinal}` : title;
+  return `课堂摘录 · ${ordinal}`;
+}
+
 export async function planLessonPage(tx: ReadTransaction, input: {
   room: FactSnapshot; topic: string; block: HandoutBlock; blocks: readonly HandoutBlock[];
   requestId: string; target: string | undefined; sources: readonly FactSnapshot[];
@@ -96,7 +105,7 @@ export async function planLessonPage(tx: ReadTransaction, input: {
       return { blockId, replay: ref };
     }
     if (existing) {
-      if (!isDeepStrictEqual(existing.body, body)) throw duplicate();
+      if (target || !isDeepStrictEqual(existing.body, body)) throw duplicate();
       return { blockId, replay: { learner: tx.learner, id, rev: currentRev } };
     }
     if (page.blocks.some(b => isDeepStrictEqual(b.body, body))) throw duplicate();
@@ -132,7 +141,7 @@ export async function planLessonPage(tx: ReadTransaction, input: {
     companionId: companion.id,
     ...write('content.createTextbookPage', {
       id, clientEditSeq: 1, purpose: ['storage', 'teaching'], authoredEdges,
-      page: { title: topic, blocks, tags: ['课堂沉淀'], basis, updateSource: 'material' },
+      page: { title: lessonTitle(topic, block, input.blocks), blocks, tags: ['课堂沉淀'], basis, updateSource: 'material' },
     }),
   };
 }

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
-  commandId, isKernelErrorKind, readCurrentValueDerivations, readObjectCatalog, readRecordedCommand,
+  commandId, isKernelErrorKind, readCurrentValueDerivations, readEffectReceipt, readObjectCatalog, readRecordedCommand,
+  recordCompletedEffect,
   type CommandReceipt, type Db, type Json, type LearnerId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
@@ -35,6 +36,9 @@ import { buildPaperPageRouteSummary, type PaperPageRouteSummaryItem } from './pa
 const [saveCommand, undoCommand] = ['plan.saveStrategicAlignment', 'plan.undoStrategicAlignment'] as const;
 const FACT_TYPES = new Set<string>([campaignArcType, triagePolicyType, subjectPostureType, alignmentDecisionType, planRuleType]);
 const INGEST_TYPES = [captureSourceType, intakeFactType, materialType, workbookAttemptType];
+const jumpUndo = (token: string) => ({
+  ownerKind: 'session' as const, ownerId: 'school-pulse', label: 'restore-extra-drill', stepKey: token,
+});
 const GRAPH_TYPES = new Set<string>([knowledgeEdgeType, textbookPageType, assetType]);
 export type SchoolPaperPageRoute = PaperPageRouteSummaryItem & {
   readonly materialId: string; readonly triageId: string; readonly title: string;
@@ -124,7 +128,7 @@ function analyzeSchoolIngests(rows: readonly RawStrategicFactRow[]) {
       meta.paperPageRoute?.reduce((n, r) => n + r.items.length, 0);
     recent.push({
       id, chapterId, ingestedAt, chapterLabel: meta.chapterTitle || title || chapterId,
-      sourceKind, ...(itemCount ? { itemCount } : {}),
+      sourceKind, explicitChapter: Boolean(str(d.chapterId) || meta.chapterId), ...(itemCount ? { itemCount } : {}),
     });
   }
   return { recentIngests10d: recent, chapterSequence, routeSources: [...routes.values()], attemptStats };
@@ -299,7 +303,14 @@ export function openStrategicAlignment(db: Db, options: { readonly learner?: Lea
       semesterSwitched: s.semesterSwitched, shownCountThisYear: s.shownCountThisYear, dismissedInflectionIds: s.dismissedInflectionIds,
     });
     const paperPageRoutes = pulse.paperPageRoutes;
-    return { ...base, schoolPulse: { ...base.schoolPulse, paperPageRoutes }, paperPageRoutes };
+    const { jump, ...pulseView } = base.schoolPulse;
+    const restored = jump && (await readEffectReceipt(tx, jumpUndo(jump.undo_token)))?.state === 'done';
+    const schoolPulse = restored && jump ? {
+      ...pulseView, paperPageRoutes,
+      autoRelievedChapterIds: pulseView.autoRelievedChapterIds.filter(id => id !== jump.from),
+      relievedChapters: pulseView.relievedChapters.filter(entry => entry.chapterId !== jump.from),
+    } : { ...base.schoolPulse, paperPageRoutes };
+    return { ...base, schoolPulse, paperPageRoutes };
   };
   const loadSnapshot = (params?: URLSearchParams) => db.snapshot({ learner }, tx => loadSnapshotInTx(tx, params));
   const translateWriteError = (error: unknown): never => {
@@ -373,6 +384,20 @@ export function openStrategicAlignment(db: Db, options: { readonly learner?: Lea
   };
   return {
     getAlignment: loadSnapshot,
+    restoreJump: (input: Record<string, unknown>) => host.lockedTx(async tx => {
+      const token = str(input.undo_token);
+      if (!ulidExact.test(token)) throw new RequestError(400, '缺少跳章回执。');
+      const undo = jumpUndo(token);
+      if ((await readEffectReceipt(tx, undo))?.state !== 'done') {
+        const params = new URLSearchParams({ timeZone: str(input.timeZone) });
+        const { schoolPulse } = await loadSnapshotInTx(tx, params);
+        if (schoolPulse.jump?.undo_token !== token) throw new RequestError(409, '章节进度已经变化。');
+        await tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
+          ...undo, input: { token }, result: { restored: true },
+        }));
+      }
+      return { restored: true };
+    }),
     getAlignmentInTx: loadSnapshotInTx,
     readStrategicBlankScopes: (tx?: ReadTransaction): Promise<ReadonlySet<string>> => {
       const readBlank = async (readTx: ReadTransaction) =>
@@ -397,6 +422,7 @@ export type StrategicAlignmentService = ReturnType<typeof openStrategicAlignment
 export function createStrategicAlignmentRoutePack(service: StrategicAlignmentService): RoutePack {
   return ({ get, put, post }) => {
     get('/api/strategic/alignment', (_p, url) => service.getAlignment(url.searchParams));
+    post('/api/strategic/school-pulse/undo', input => service.restoreJump(input));
     put('/api/strategic/triage', input => service.saveTriage(input));
     post('/api/strategic/campaign', input => service.saveCampaign(input));
   };

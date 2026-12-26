@@ -1064,7 +1064,7 @@ export async function consumeInquiryBacklog(params: Readonly<{
       const matched = inspected.misconceptions.some(m => asRecord(m.data).conceptId === primary.ref.id);
       if (canDispatch && params.jobs) {
         const reqId = stableId('wave-c-inq-fail', entry.dedupKey);
-        const queued = await schedule_agent_job.enqueueOnce(params.jobs, FACULTY_PREP_JOB_KIND, {
+        const queued = await schedule_agent_job.enqueueOnce(params.db, params.jobs, FACULTY_PREP_JOB_KIND, {
           requestId: reqId, topic: primaryTitle, minutes: 20, conceptId: primary.ref.id,
           sources: witnesses, rationale: entry.rationale, budgetUsd: jobBudget,
         });
@@ -1137,7 +1137,7 @@ export async function consumeInquiryBacklog(params: Readonly<{
       }
       if (canDispatch && params.jobs) {
         const reqId = stableId('wave-c-contradiction', entry.dedupKey);
-        const queued = await schedule_agent_job.enqueueOnce(params.jobs, FACULTY_CHILD_JOB_KIND, {
+        const queued = await schedule_agent_job.enqueueOnce(params.db, params.jobs, FACULTY_CHILD_JOB_KIND, {
           requestId: reqId, sources: witnesses, goal: `核查教材矛盾：${primaryTitle}`,
           scopeKey: `textbook_contradiction:${primary.ref.id}`, budgetUsd: jobBudget,
           cruiseKey: params.cruiseKey, targetKind: 'textbook_page', targetArtifactId: primary.ref.id,

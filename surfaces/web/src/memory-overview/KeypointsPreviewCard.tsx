@@ -117,7 +117,7 @@ function projectPreview(preview: LiveContextPreview, points: readonly NetworkKey
   const categories = new Set<string>();
   const included = new Set<ContextBlockId>();
   let length = 0;
-  let hasText = true;
+  let hasText = preview.surface !== 'today';
   for (const block of preview.blocks) {
     if (block.id === 'B9') continue;
     for (const item of block.items) {
@@ -130,7 +130,7 @@ function projectPreview(preview: LiveContextPreview, points: readonly NetworkKey
       const point = factId && byId.get(factId);
       if (point && (point.factRef?.rev !== rev || point.sourceRefs.some(ref => held.has(ref.id)))) continue;
       included.add(block.id);
-      if (!block.renderedText.trim()) hasText = false;
+      if (!block.renderedText.includes(item.text)) hasText = false;
       length += Array.from(item.text.replace(/\s/g, '')).length;
       if (!point) {
         categories.add(BACKGROUND_LABELS[block.id]);

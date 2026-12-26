@@ -12,6 +12,8 @@ import { teachingResultAuthority } from './source-read.ts';
 
 type StudyTurnData = ReturnType<typeof studyTurn>;
 export const unavailable = () => new hc.RequestError(404, '这次课堂不可读。');
+export const unconfirmedLesson = () =>
+  new hc.RequestError(503, '暂时无法核对课堂依据，请稍后核对材料后重试。', 'external_source_unconfirmed');
 export const readTurn = async (tx: k.ReadTransaction, id: k.FactId) =>
   studyTurn((await hc.teachingRead(tx).fact(id, { mode: 'following' })).value);
 
@@ -36,19 +38,26 @@ async function checkTurnAuthority(
   }
 }
 
+export const settledStartFailure = (state?: Awaited<ReturnType<typeof k.listSlotStates>>[number]) =>
+  state?.pending === 'none' && !state.currentId && (state.lastError as { status?: string } | null)?.status === 'failed';
+
 export async function authorizedReply(
   tx: k.ReadTransaction, id: k.FactId, check: k.ExternalSourceCheck, pinned?: k.DerivationId, archived = false,
 ) {
-  const [state, row] = await Promise.all([
-    k.readSlotStatus(tx, hc.slotType, id),
+  const [[state], row] = await Promise.all([
+    k.listSlotStates(tx, { slotTypes: [hc.slotType], slotKey: id, limit: 1 }),
     k.readEffectiveDerivation(tx, { slotType: hc.slotType, slotKey: id, ...(pinned ? { id: pinned } : { requireCurrent: true }) }),
   ]);
-  if (!row?.value) return {
-    status: state && (state.lastError || state.lastId) ? 'failed' as const : 'pending' as const,
-    hasSlot: Boolean(state),
-  };
+  if (!row?.value) {
+    const settled = state?.pending === 'none';
+    const failed = settledStartFailure(state);
+    return {
+      status: settled && (state.lastError || state.lastId) ? 'failed' as const : 'pending' as const,
+      hasSlot: Boolean(state), failed,
+    };
+  }
   const authority = await checkTurnAuthority(tx, id, await readTurn(tx, id), row.manifest, check, archived);
-  if (authority === 'unconfirmed') throw new hc.RequestError(503, '暂时无法核对课堂依据。');
+  if (authority === 'unconfirmed') throw unconfirmedLesson();
   if (authority !== 'authorized') throw unavailable();
   const val = row.value as {
     classroomPlan?: readonly string[]; classroomHandout?: { blocks?: readonly unknown[] }; carePause?: unknown;
@@ -84,7 +93,7 @@ export async function authorizedOrigin(tx: k.ReadTransaction, state: cls.Classro
       ...(parts && receipt && { parts, quote: receipt.quote, totalChars: receipt.totalChars }),
     } };
   } catch (error) {
-    if (k.isExternalSourceUnconfirmed(error)) throw new hc.RequestError(503, '暂时无法核对课堂依据。');
+    if (k.isExternalSourceUnconfirmed(error)) throw unconfirmedLesson();
     if (k.isFactUnavailable(error)) throw unavailable();
     throw error;
   }

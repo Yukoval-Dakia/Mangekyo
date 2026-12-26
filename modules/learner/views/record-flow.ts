@@ -319,7 +319,7 @@ function factTags(fact: RawFlowFact): string[] {
 function recordHref(fact: RawFlowFact, factsById: ReadonlyMap<string, RawFlowFact>): string {
   const kind = factKind(fact);
   if (kind === 'paper') return `/papers/${fact.id}`;
-  if (kind === 'textbook') return `/textbooks/page?id=${fact.id}`;
+  if (kind === 'textbook') return `/textbooks/page#textbook=${encodeURIComponent(fact.id)}`;
   if (kind === 'attempt' && str(rec(fact.data).paperId)) return `/papers/${str(rec(fact.data).paperId)}?attempt=${fact.id}`;
   if (kind === 'discussion') return `/companion?session=${str(rec(fact.data).sessionId) || fact.id}`;
   if (kind === 'material' && factsById.has(fact.id)) return `/materials/saved/${fact.id}`;

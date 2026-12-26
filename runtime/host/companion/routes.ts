@@ -10,6 +10,7 @@ import { openClaimFact } from '../research/memory-overview.ts';
 import type { openMemoryManagement } from './memory-management.ts';
 import { openMemoryNetwork } from '../research/memory-network.ts';
 import { readCompanionSessionReconciliation } from './reconciliation.ts';
+import { undoActivityAction } from './activity-management.ts';
 import { caseId, getSession, recentConversations, type openStudio } from './sessions.ts';
 import { correctionUnavailable, previewOriginalAnswer, requestedOriginalAnswer } from './original-answer.ts';
 import { respondToInteraction } from './interactions.ts';
@@ -47,6 +48,7 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
     }
     get('/api/workspace/access', (_p, url) => workspace.list(url.searchParams));
     getOne('/api/workspace/records/:ulid/flow', id => workspace.flow(id));
+    get('/api/workspace/records/:ulid/title', ([id], url) => studio.recordTitle(id!, url.searchParams));
     get('/api/workspace/access/providers', () => workspace.providers());
     get('/api/workspace/access/records/:ulid', ([id], url) => workspace.record(id!, url.searchParams));
     putOne('/api/workspace/access/records/:ulid', (id, input) => workspace.setTeaching(id, input));
@@ -54,6 +56,7 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
     offline('/api/workspace/questions/:ulid/undo', (input, watermark, [id]) => workspace.undoQuestion(id!, input, watermark));
     putOne('/api/workspace/access/providers/:slug', (id, input) => workspace.setProvider(id, input));
     get('/api/memory/claims', (_p, url) => memoryManagement.list(url.searchParams.get('before')));
+    post('/api/companion/activity/undo', input => undoActivityAction(db, String(input.undo_token ?? '')));
     postOne('/api/memory/claims/sources/:ulid/revoke', (id, input) => memoryManagement.revokeSource(id, input));
     postOne('/api/memory/claims/:ulid', (id, input) => memoryManagement.manage(id, input));
     postOne('/api/memory/claims/:ulid/undo', (id, input) => memoryManagement.undo(id, input));

@@ -344,6 +344,7 @@ export async function openTextbookConflict(ctx: TextbookReadContext, id: FactSna
   const saved = await ctx.read.fact(draft.id, { mode: 'pinned', rev: headRev });
   const [savedPage, draftPage] = await Promise.all([readCopy(ctx, saved), rebuildTextbookDraft(ctx, base, draft)]);
   return {
+    original: textbookPageFrom(base).blocks.find(block => block.id === draft.edits[0]?.blockId) ?? null,
     ref: conflict.ref, base: base.ref, saved: { ref: saved.ref, page: savedPage },
     draft: { page: draftPage, clientEditSeq: draft.clientEditSeq, edits: draft.edits },
   };

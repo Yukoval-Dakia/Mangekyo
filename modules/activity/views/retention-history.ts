@@ -169,7 +169,7 @@ export async function listWorkbookPosttestSlots<Scope>(
   });
   const statuses = await listFactsStatus(readTx, [...new Set(candidates.map(c => c.paperId))], retentionPaperType);
   const livePapers = new Set(statuses.filter(f => f.retractedRev === null).map(f => f.id as string));
-  const rows = candidates.filter(c => livePapers.has(c.paperId)).slice(0, 24)
+  const rows = candidates.filter(c => livePapers.has(c.paperId))
     .map(({ slot: s }) => ({ slot_key: s.slotKey, scope_keys: s.scopeKeys as Scope, current_id: s.currentId }));
   return { rows };
 }

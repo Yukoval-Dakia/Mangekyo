@@ -1,37 +1,45 @@
 import { expect } from 'vitest';
-import { commandId, eraseOriginal, factId, isKernelErrorKind } from '@mangekyo/kernel/host-api';
+import { factId, isKernelErrorKind } from '@mangekyo/kernel/host-api';
+import { readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
+import { createKnowledgeGraphAccess } from '../source-read.ts';
 import { inspectStoredBankQuestion } from '@mangekyo/module-activity/views/iqdb-selection';
-import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
+import { studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import {
-  mutateFactAccess, questionAssessmentContract, seedStudioFact, simpleQuestionAsset, studioPgTest,
+  eraseStudioFact, mutateFactAccess, questionAssessmentContract, seedMemoryHold, seedStudioFacts,
+  simpleQuestionAsset, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { readVerificationContext, seedVerification } from '../../companion/test/fixtures/question-verification.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { openIqdb } from '../iqdb.ts';
 import { inspectQuestion } from '../iqdb-read.ts';
-import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { openMemoryManagement } from '../../companion/memory-management.ts';
-import { loadStudioTestModule, loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
+import { loadStudioTestModules } from '../../companion/test/modules.ts';
 import { stableId, storageRead, studioHost, studioLearner } from '../../core/identity.ts';
 import { buildAuthoredQuestionCommands } from '../authoring.ts';
 import { openTransparency } from '../../research/transparency.ts';
-import { openRelationReview } from '../organizer-relations.ts';
 import {
-  contentCommands, seedConcepts, seedLegacyQuestionEdge, seedPaperMaterialGraph, seedRelatedEdge, seedTailGrantGraph,
+  contentCommands, seedConcepts, seedLegacyQuestionEdge, seedPaperMaterialGraph, seedRelatedEdge,
+  seedTailGrantGraph, startGraphHttp, seedMotifSources,
 } from './question-relation-fixture.ts';
+
+function draftCommands(
+  requestId: string, id: string, prompt: string, answer: string, explanation: string, purpose?: 'teaching',
+) {
+  const completeness = { answerable: true, requiresDiagram: false };
+  return buildAuthoredQuestionCommands({
+    requestId, mode: 'concept_gap', witnesses: [{ id, type: 'content.asset:concept' }], conceptIds: [id],
+    drafts: [{ prompt, answer, explanation, completeness }], ...(purpose && { purpose }),
+  });
+}
 
 studioPgTest('MAN-675 concurrent numeric variants claim one question per concept and structure', async db => {
   const { sendAs } = await contentCommands(db, 'man675');
   const concept = stableId('linear');
   const second = stableId('other');
   await seedConcepts(db, [concept, second]);
-  const c = { answerable: true, requiresDiagram: false };
   const save = async (prompt: string, id = concept) => {
     const requestId = stableId(prompt, id);
-    const { commands } = await buildAuthoredQuestionCommands({
-      requestId, mode: 'concept_gap', witnesses: [{ id, type: 'content.asset:concept' }], conceptIds: [id],
-      drafts: [{ prompt, answer: '2', explanation: 'isolate x', completeness: c }],
-    });
+    const { commands } = await draftCommands(requestId, id, prompt, '2', 'isolate x');
     const cmd = commands[0]!;
     return sendAs(cmd.type, requestId, cmd.input, 'companion');
   };
@@ -44,8 +52,7 @@ studioPgTest('MAN-675 concurrent numeric variants claim one question per concept
 });
 
 studioPgTest('MAN-672 · 停发与验题拒绝都撤下题库成熟度与练习资格', async db => {
-  const content = await loadStudioTestModule('content');
-  const { send } = studioTestCommands(db, [content], 'maturity', 'storage');
+  const { content, send } = await contentCommands(db, 'maturity', 'storage');
   const iqdb = openIqdb(db, false, async () => { throw Error(); }, content, createStudioCommandHooks());
   const id = factId(stableId('maturity'));
   const asset = { ...simpleQuestionAsset('Q'), ...questionAssessmentContract('A') };
@@ -75,15 +82,13 @@ studioPgTest('MAN-672 · 停发与验题拒绝都撤下题库成熟度与练习�
 });
 
 studioPgTest('MAN-505 / MAN-553 · 新题补充和考查边按固定题面预览并在采纳时重验暂缓', async db => {
-  const { content, sendAs } = await contentCommands(db, 'man553');
   expect.assertions(17);
-  await using http = await startStudioHttp(db, { relationReview: openRelationReview(db, content) });
+  await using http = await startGraphHttp(db, 'man553');
+  const { sendAs } = http;
   type Suggestion = { id: string; kind: string; title: string; actions: { accept: { path: string } } };
   const api = studioJsonApi<{ pendingProposals: Suggestion[] }>(http.origin);
   const pending = async () => (await api('GET', '/api/ai/activity')).body.pendingProposals;
   const id = stableId('man553-concept'), title = '合并数量';
-  const seed = (key: string, type: string, value: unknown) => db.tx({ learner: studioLearner }, tx =>
-    tx.withLearnerWrite(tick => seedStudioFact(tx, tick, key, type, value, ['storage', 'teaching'])));
   const { edge } = await seedLegacyQuestionEdge(db, sendAs, id, title);
   const old = await pending();
   expect(old).toMatchObject([{ id: edge.proposals[0], title: expect.stringContaining('1+2=?') }]);
@@ -91,12 +96,9 @@ studioPgTest('MAN-505 / MAN-553 · 新题补充和考查边按固定题面预览
   await api('POST', '/api/proposals/' + edge.proposals[0] + '/reject', {});
   for (const held of [false, true]) {
     const prompt = held ? '三颗糖再加两颗有几颗？' : '两个球再加四个有几个？';
-    const c = { answerable: true, requiresDiagram: false };
-    const { commands } = await buildAuthoredQuestionCommands({
-      requestId: stableId(prompt), mode: 'concept_gap', witnesses: [{ id, type: 'content.asset:concept' }],
-      conceptIds: [id], purpose: 'teaching',
-      drafts: [{ prompt, answer: held ? '5' : '6', explanation: 'private_solution', completeness: c }],
-    });
+    const { commands } = await draftCommands(
+      stableId(prompt), id, prompt, held ? '5' : '6', 'private_solution', 'teaching',
+    );
     let metaId: string | undefined;
     for (const cmd of commands) {
       const receipt = await sendAs(cmd.type, stableId(prompt, cmd.key), cmd.input, 'companion');
@@ -110,14 +112,16 @@ studioPgTest('MAN-505 / MAN-553 · 新题补充和考查边按固定题面预览
       if (cmd.type !== 'content.createKnowledgeEdge') continue;
       const proposal = receipt.proposals[0]!;
       const preview = await api('GET', '/api/workspace/relations/proposals/' + proposal);
-      expect(preview.body).toMatchObject({ status: 'pending', kind: 'targets_concept', fromTitle: prompt, toTitle: title });
+      expect(preview.body).toMatchObject({
+        status: 'pending', kind: 'targets_concept', fromTitle: prompt, toTitle: title,
+      });
       const items = await pending();
       expect(items).toMatchObject([
         { id: proposal, kind: 'knowledge_edge', title: expect.stringContaining(prompt) },
         { id: metaId, kind: 'question_meta', title: prompt },
       ]);
       expect(JSON.stringify(items)).not.toContain('private_solution');
-      if (held) await seed(stableId('hold'), 'companion.memoryHold', { target: id, held });
+      if (held) await seedMemoryHold(db, stableId('hold'), id);
       const meta = await api('POST', items[1]!.actions.accept.path, {});
       expect(meta.status).toBe(held ? 409 : 200);
       expect(await pending()).toHaveLength(held ? 0 : 1);
@@ -129,19 +133,17 @@ studioPgTest('MAN-505 / MAN-553 · 新题补充和考查边按固定题面预览
 });
 
 studioPgTest('MAN-560 · 关系端点或附加依据暂缓后，图谱和两条采纳路径均复核', async db => {
-  const { content, sendAs } = await contentCommands(db, 'man560');
-  const [, activity, companion] = await loadStudioTestModules('content', 'activity', 'companion');
-  const relationReview = openRelationReview(db, content);
-  await using http = await startStudioHttp(db, { relationReview, memoryManagement: openMemoryManagement(db, activity, companion) });
+  await using http = await startGraphHttp(db, 'man560');
   const api = studioJsonApi<{ pendingProposals: { proposalId: string }[] }>(http.origin);
   const graph = async () => (await api('GET', '/api/knowledge/graph')).body.pendingProposals.map(p => p.proposalId);
   for (const index of [0, 1, 2]) {
     const key = String(index);
-    const { sourceUses, proposalId } = await seedRelatedEdge(db, sendAs, key);
+    const { sourceUses, proposalId } = await seedRelatedEdge(db, http.sendAs, key);
     const path = '/api/workspace/relations/proposals/' + proposalId;
     expect(await graph()).toContain(proposalId);
     expect((await api('GET', path)).body).toMatchObject({ status: 'pending' });
-    await api('POST', '/api/memory/claims/' + sourceUses[index]!.id, { action: 'hold', requestId: stableId('hold', key) });
+    const target = sourceUses[index]!.id;
+    await api('POST', '/api/memory/claims/' + target, { action: 'hold', requestId: stableId('hold', key) });
     const expired = { proposalId, status: 'expired' };
     expect(await graph()).not.toContain(proposalId);
     expect((await api('GET', path)).body).toEqual(expired);
@@ -151,21 +153,48 @@ studioPgTest('MAN-560 · 关系端点或附加依据暂缓后，图谱和两条�
   }
 });
 
+studioPgTest('MAN-578 已确认边的端点与附加依据暂缓、恢复后按用途重读', async db => {
+  await using http = await startGraphHttp(db, 'man578');
+  const api = studioJsonApi<{ nodes: { id: string }[]; edges: { id: string }[] }>(http.origin);
+  const { sourceUses, proposalId } = await seedRelatedEdge(db, http.sendAs, 'accepted');
+  const path = '/api/workspace/relations/proposals/' + proposalId;
+  expect((await api('POST', path, { decision: 'accept' })).status).toBe(200);
+  const check = async (hidden?: string) => {
+    for (const suffix of ['', '?purpose=storage', '?purpose=teaching']) {
+      const { body, status } = await api('GET', '/api/knowledge/graph' + suffix);
+      expect(status).toBe(200);
+      expect(body.nodes.map(n => n.id).sort()).toEqual(sourceUses.map(s => s.id).filter(s => s !== hidden).sort());
+      expect(body.edges).toHaveLength(hidden ? 0 : 1);
+      if (hidden) expect(JSON.stringify(body)).not.toContain(hidden);
+    }
+  };
+  await check();
+  for (const { id } of sourceUses.slice(1)) {
+    for (const action of ['hold', 'unhold']) {
+      const requestId = stableId(action, id);
+      expect((await api('POST', '/api/memory/claims/' + id, { action, requestId })).status).toBe(200);
+      await check(action === 'hold' ? id : undefined);
+    }
+  }
+});
+
+const heldThread = (holdTargetId: string) => ({
+  held: true, holdTargetId, neighbors: [], attempts: [], evidenceHrefs: [],
+});
+
 studioPgTest('MAN-607 · 首尾考查边跨批可达，暂缓附加依据后不再发卷或重放', async db => {
-  const [activity, companion, content] = await loadStudioTestModules('activity', 'companion', 'content');
-  await using http = await startStudioHttp(db, {
-    workbook: openWorkbook(db, activity), memoryManagement: openMemoryManagement(db, activity, companion),
-  });
+  await using http = await startGraphHttp(db, 'tail-grants', 'storage');
   const api = studioJsonApi<{ nodes: { id: string; questions: { id: string }[] }[]; paperId: string }>(http.origin);
   const id = (n: number) => String(n).padStart(26, '0');
-  const { send } = studioTestCommands(db, [content], 'tail-grants', 'storage');
+  const { send } = http;
   await seedTailGrantGraph(db, send, id);
   const graph = async () => (await api('GET', '/api/knowledge/graph')).body.nodes;
   const nodes = await graph();
   expect(nodes).toHaveLength(513);
   expect(nodes.find(n => n.id === id(1))?.questions).toMatchObject([{ id: id(601) }]);
   expect(nodes.find(n => n.id === id(513))?.questions).toMatchObject([{ id: id(600) }]);
-  const quick = () => api('POST', '/api/knowledge/graph/' + id(513) + '/quick-paper', { requestId: stableId('tail'), count: 1 });
+  const request = { requestId: stableId('tail'), count: 1 };
+  const quick = () => api('POST', '/api/knowledge/graph/' + id(513) + '/quick-paper', request);
   const first = await quick();
   expect(first.status).toBe(201);
   for (const [i, allowed] of [true, false].entries()) {
@@ -178,7 +207,7 @@ studioPgTest('MAN-607 · 首尾考查边跨批可达，暂缓附加依据后不�
   expect((await quick()).status).toBe(409);
   const { memoryNetwork } = await openTransparency(db).memoryOverview();
   expect(memoryNetwork.threads.find(t => t.conceptId === id(2))).toMatchObject({
-    held: true, holdTargetId: id(2), title: expect.not.stringContaining(id(2)), neighbors: [], attempts: [], evidenceHrefs: [],
+    ...heldThread(id(2)), title: expect.not.stringContaining(id(2)),
   });
 });
 
@@ -188,14 +217,12 @@ studioPgTest('MAN-607 旧工作区概念暂缓时仅留无证据恢复行，恢�
   const view = openTransparency(db);
   const target = stableId('legacy-hub');
   const title = 'legacy-private-title';
-  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
-    seedStudioFact(tx, tick, target, 'activity.workspaceEntry', {
-      kind: 'concept', title, body: title, tags: [], links: [], basis: [],
-    }, ['storage', 'teaching'])));
+  const legacy = { kind: 'concept', title, body: title, tags: [], links: [], basis: [] };
+  await seedStudioFacts(db, [[target, 'activity.workspaceEntry', legacy, ['storage', 'teaching']]]);
   await memory.manage(target, { action: 'hold', requestId: stableId('pause') });
   const held = await view.memoryOverview();
   expect(held.memoryNetwork.threads.filter(t => t.conceptId === target)).toMatchObject([{
-    held: true, holdTargetId: target, attempts: [], misconceptions: [], neighbors: [], evidenceHrefs: [], studyMarks: [],
+    ...heldThread(target), misconceptions: [], studyMarks: [],
   }]);
   expect(JSON.stringify(held)).not.toContain(title);
   await memory.manage(target, { action: 'unhold', requestId: stableId('resume') });
@@ -210,19 +237,40 @@ studioPgTest('MAN-607 暂缓或擦除原卷材料后，题位、对照标题和�
     const node = graph.nodes.find(n => n.id === concept);
     expect(node?.questions.map(q => q.id)).toEqual(available ? [paper + '#item'] : []);
     expect(graph.edges.some(e => e.id === id('related_to'))).toBe(available);
-    const titles = graph.contrastPairs.flatMap(p => [p.leftSourcePaperTitle, p.rightSourcePaperTitle]);
-    expect(titles.includes(title)).toBe(available);
+    // 原卷标题仍须经过相同的授权筛选。没有提交时，题目关系不能直接成为旧作对照。
+    const raw = await db.snapshot({ learner: studioLearner }, tx =>
+      readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, storageRead(tx), 'storage')));
+    expect(raw.contrastFacts.has(paper)).toBe(available);
+    expect(graph.contrastPairs).toEqual([]);
     if (!available) expect(JSON.stringify(graph)).not.toContain(title);
   };
   await check(true);
   const hold = stableId('memory-hold', materialId);
-  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
-    seedStudioFact(tx, tick, hold, 'companion.memoryHold', { target: materialId, held: true }, ['storage'])));
+  await seedMemoryHold(db, hold, materialId);
   await check(false);
   await mutateFactAccess(db, hold, { retract: true });
   await check(true);
-  await eraseOriginal(db, studioHost(db).scope, {
-    actor: 'learner', confirmed: true, requestId: commandId(id('erase')), root: materialId, expectedRev: 1,
-  }, async () => ({ ids: [materialId], commandTypes: [], hasObject: false }), async () => {});
+  await eraseStudioFact(db, materialId, id('erase'));
   await check(false);
+});
+
+studioPgTest('MAN-613 关联原件保留回看，跨域母题须两侧均有本人证据', async db => {
+  const add = await seedMotifSources(db);
+  const { knowledgeGraph } = openTransparency(db);
+  const check = async (left: number, right: number) => {
+    for (const purpose of ['storage', 'teaching']) {
+      const { nodes, crossDomainMotifs } = await knowledgeGraph(new URLSearchParams({ purpose }));
+      expect(nodes.map(n => n.sources.some(s => s.title === 'raw' + n.title))).toEqual([true, true]);
+      expect(nodes.map(n => n.learnerNoteCount)).toEqual([left, right]);
+      expect(crossDomainMotifs).toHaveLength(left && right ? 1 : 0);
+    }
+  };
+  await check(0, 0);
+  await add('B', 'companion');
+  const left = await add('A');
+  await check(1, 0);
+  await add('B');
+  await check(1, 1);
+  await mutateFactAccess(db, left, { retract: true });
+  await check(0, 1);
 });

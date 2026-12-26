@@ -52,11 +52,20 @@ function CollapseToggle({ open, label, chevron, onClick }: { open: boolean; labe
   );
 }
 
+function attemptLabel(attempt: NetworkThread['attempts'][number]) {
+  const ms = Date.parse(attempt.occurredAt ?? '');
+  const when = Number.isFinite(ms) ? new Date(ms).toLocaleString('zh-CN', {
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  }) : '日期未知';
+  return attempt.itemId ? `${when} · 题位 ${attempt.itemId}` : when;
+}
+
 function ThreadCard({
-  thread, profile, decayNode, fireBadge, extraRefs, suppressFitQualifier, showRecoveryRhythm, handlers,
+  thread, profile, decayNode, examDay, fireBadge, weakness, suppressFitQualifier, showRecoveryRhythm, handlers,
 }: {
   thread: NetworkThread; profile?: ConceptBeliefProfile | undefined; decayNode?: ExamDecayNodeView | undefined;
-  fireBadge?: string | null | undefined; extraRefs?: readonly { id: string; rev: number; href?: string | undefined }[] | undefined;
+  fireBadge?: string | null | undefined; examDay?: string | undefined;
+  weakness?: WeaknessSummaryView['priorityConcepts'][number] | undefined;
   suppressFitQualifier: boolean;
   showRecoveryRhythm: boolean;
   handlers: ThreadHandlers;
@@ -80,11 +89,13 @@ function ThreadCard({
   const effectiveFire = fireBadge ?? profile?.fireBadge ?? null;
   const evidenceItems = [
     ...thread.attempts.flatMap(a =>
-      a.href ? [{ key: `att-${a.ordinal}`, label: `第${a.ordinal}次作答原题`, href: a.href, date: a.occurredAt?.slice(0, 10) ?? '' }] : [],
+      a.href ? [{ key: a.href, label: '近期作答', href: a.href, date: attemptLabel(a) }] : [],
     ),
-    ...[...(profile?.evidenceRefs ?? []), ...(extraRefs ?? [])].flatMap(r =>
-      r.href ? [{ key: `${r.id}:${r.rev}`, label: '支撑证据原卷', href: r.href, date: '' }] : [],
-    ),
+    ...[...(profile?.evidenceRefs ?? []), ...(weakness?.evidenceRefs ?? [])].flatMap(r => {
+      if (!r.href) return [];
+      const label = 'itemId' in r && r.itemId ? '待订正原题' : '支撑证据原卷';
+      return [{ key: r.href, label, href: r.href, date: '' }];
+    }),
   ].filter((item, idx, list) => list.findIndex(other => other.href === item.href) === idx);
   const linkClick = (href: string) => (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (!href.startsWith('#') && handlers.onNavigate) handleInternalLinkClick(e, href, handlers.onNavigate, false);
@@ -135,12 +146,12 @@ function ThreadCard({
   );
 
   const rawProj = decayNode?.projectedRetrievability ?? profile?.examProjectedRetrievability ?? null;
-  const projPct = rawProj != null ? Math.round(rawProj * 100) : null;
+  const visible = examDay && !decayNode?.suppressedByCalmShield && !decayNode?.suppressedByStrategicBlank;
+  const projPct = rawProj != null && visible ? Math.round(rawProj * 100) : null;
   const crossing = decayNode ? decayNode.willCrossBeforeTarget : profile?.examWillCrossBeforeTarget;
-  const visible = !decayNode?.suppressedByCalmShield && !decayNode?.suppressedByStrategicBlank;
   const willCross = crossing === true && visible;
   const forecast = projPct === null && visible && (profile || decayNode)
-    ? crossing == null ? '考前保持率未知' : crossing ? '考前预计降至 60% 或以下' : '考前预计高于 60%'
+    ? crossing == null ? '考试日保持率未知' : crossing ? '截至考试日结束预计降至 60% 或以下' : '截至考试日结束预计高于 60%'
     : null;
   const qualifyEstimate = profile?.fitStatus === 'prior_locked' && !suppressFitQualifier && !decayNode?.suppressedByCalmShield;
   const firstQualifier = qualifyEstimate ? '（按通用水平估的，做够 8 题后会按你的情况修正）' : '';
@@ -156,7 +167,7 @@ function ThreadCard({
         </div>
       </header>
       <p className="mn-thread-status">
-        {beliefState === 'prior_belief' ? '这是根据相关题目和基础知识估计的。你还没独立做过这道题，可以随时更正。' : thread.statusText}
+        {beliefState === 'prior_belief' ? '这是根据相关题目和基础知识估计的。你还没独立做过这道题，可以随时更正。' : weakness?.reason || thread.statusText}
       </p>
 
       {(stabilityDays !== null || projPct !== null || effectiveFire || forecast || crammingRisk || interference) && (
@@ -166,12 +177,14 @@ function ThreadCard({
           )}
           {projPct !== null && (
             <span className={`mn-tag${willCross ? ' is-warn' : ''}`}>
-              {willCross ? `考前预计回落至 ${projPct}%` : `考前预计保持 ${projPct}%`}
+              {examDay} 考试日结束预计保持 {projPct}%
               {forecastQualifier}
             </span>
           )}
           {forecast && (
-            <span className={`mn-tag${willCross ? ' is-warn' : ''}`}>{forecast}{crossing != null && forecastQualifier}</span>
+            <span className={`mn-tag${willCross ? ' is-warn' : ''}`}>
+              {examDay} · {forecast}{crossing != null && forecastQualifier}
+            </span>
           )}
           {effectiveFire && <span className="mn-tag">{effectiveFire}</span>}
           {crammingRisk && <span className="mn-tag" data-cramming-risk="true">{CRAMMING_RISK_LABEL}</span>}
@@ -183,7 +196,8 @@ function ThreadCard({
 
       {evidenceItems.length > 0 && (
         <div>
-          <CollapseToggle open={open.evidence} label={`支撑证据原题（${evidenceItems.length}）`} chevron onClick={() => toggleOpen('evidence')} />
+          <CollapseToggle open={open.evidence} label={`近期支撑证据（${evidenceItems.length} 条）`}
+            chevron onClick={() => toggleOpen('evidence')} />
           {open.evidence && (
             <ul className="mn-extra-misconceptions">
               {evidenceItems.map(item => {
@@ -238,7 +252,8 @@ function ThreadCard({
 
       {(thread.attempts.length > 0 || !!thread.history?.length) && (
         <div className="mn-history">
-          <CollapseToggle open={open.history} label="演变记录" chevron onClick={() => toggleOpen('history')} />
+          <CollapseToggle open={open.history} chevron onClick={() => toggleOpen('history')}
+            label={thread.attempts.length ? `演变记录 · 近期 ${thread.attempts.length} 次作答` : '演变记录'} />
           <div className="m3e-collapse" data-open={open.history} inert={!open.history}>
             <div className="m3e-collapse-inner">
               {thread.attempts.length > 0 && (
@@ -248,15 +263,14 @@ function ThreadCard({
                     const stage = errorStageLabel(a.errorStage);
                     const rhythm = showRecoveryRhythm ? thread.recoveryRhythm : undefined;
                     return (
-                      <Fragment key={a.ordinal}>
+                      <Fragment key={a.href ?? a.ordinal}>
                         {rhythm?.recoveredOrdinal === a.ordinal && open.history && (
                           <li className="mn-recovery-rhythm">{rhythm.text}</li>
                         )}
                         <li className={`mn-attempt is-${a.verdict}`}>
-                          <span>{thread.recoveryRhythm?.windowTruncated ? `近期第${a.ordinal}次` : `第${a.ordinal}次`}</span>
+                          <time dateTime={a.occurredAt ?? undefined}>{attemptLabel(a)}</time>
                           <span aria-hidden="true">{VERDICT_MARK[a.verdict]}</span>
                           {href && <a href={href} onClick={linkClick(href)}>看原题</a>}
-                          {a.occurredAt && <time dateTime={a.occurredAt}>{a.occurredAt.slice(0, 10)}</time>}
                           {stage && <span className="mn-tag">{stage}</span>}
                         </li>
                       </Fragment>
@@ -346,8 +360,8 @@ export function ThreadCardsSection({
   const suppressFitQualifier = Boolean(carePaused || calmShieldActive || examDecay?.calmShieldActive);
   const profileById = new Map((conceptProfiles ?? []).map(p => [p.conceptId, p]));
   const decayById = new Map((examDecay?.nodes ?? []).map(n => [n.id, n]));
-  const fireByPrereq = new Map((fireEdges ?? []).map(e => [e.prereqConceptId, e.badgeLabel]));
-  const weakRefsById = new Map((weaknessSummary?.priorityConcepts ?? []).map(c => [c.conceptId, c.evidenceRefs]));
+  const fireByPrereq = new Set((fireEdges ?? []).map(edge => edge.prereqConceptId));
+  const weakById = new Map((weaknessSummary?.priorityConcepts ?? []).map(c => [c.conceptId, c]));
   const observedThreads = threads.filter(t => t.status !== 'unknown' || t.recoveryRhythm || t.held);
   const knownIds = new Set(observedThreads.map(t => t.conceptId));
   const additionalThreads: NetworkThread[] = (conceptProfiles ?? [])
@@ -374,10 +388,13 @@ export function ThreadCardsSection({
           {visible.map(thread => (
             <ThreadCard
               key={thread.conceptId} thread={thread} profile={profileById.get(thread.conceptId)}
-              decayNode={decayById.get(thread.conceptId)} fireBadge={fireByPrereq.get(thread.conceptId)}
+              decayNode={decayById.get(thread.conceptId)}
+              fireBadge={fireByPrereq.has(thread.conceptId) ? '独立练习关联了这个基础点' : null}
               suppressFitQualifier={suppressFitQualifier}
               showRecoveryRhythm={!suppressFitQualifier && !liveCarePause}
-              extraRefs={weakRefsById.get(thread.conceptId)} handlers={handlers}
+              examDay={examDecay?.source === 'exam' && !suppressFitQualifier ? examDecay.targetDay : undefined}
+              weakness={suppressFitQualifier || liveCarePause ? undefined : weakById.get(thread.conceptId)}
+              handlers={handlers}
             />
           ))}
           {!visible.length && <p className="mn-empty">还没有形成脉络，先做几道题就会出现证据。</p>}

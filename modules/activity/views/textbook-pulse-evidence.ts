@@ -7,7 +7,7 @@ import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import { KnowledgeEdgeBasisError, knowledgeEdgeType, knowledgeEndpointKind, openKnowledgeEdgeRevision, workspaceEntryType } from '@mangekyo/module-content/views/knowledge-edge';
 import type { KnowledgeReadAccess } from '@mangekyo/module-content/views/knowledge-reads';
 import {
-  readTextbookBlockConcepts, readTextbookPulseHistory, readTextbookPulseQuestion,
+  chapterConceptPair, isTextbookLinkKind, readTextbookBlockConcepts, readTextbookPulseHistory, readTextbookPulseQuestion,
   type ReadPulseDuration, type TextbookPulseBlockProof, type TextbookPulseObservation,
 } from '@mangekyo/module-content/views/textbook-mastery-pulse';
 import {
@@ -200,11 +200,15 @@ async function observedUpperMs(tx: ActivityEvidenceReadScope, candidateId: FactI
   return isDurationMs(upperMs, 1) && upperMs <= 120_000 ? upperMs : undefined;
 }
 
-export async function textbookPulseKnowledgeEdges(tx: ActivityEvidenceReadScope, purpose: string) {
+async function textbookPulseKnowledgeEdges(tx: ActivityEvidenceReadScope, purpose: string, pageId: string) {
   const readTx = asReadTx(tx);
   const ids = await listFactIds(readTx, { types: [knowledgeEdgeType], purpose, order: 'id' });
-  const byId = new Map((await readCurrentFactValues(readTx, ids)).map(row => [row.id, String(optionalRecord(row.value)?.kind ?? '')]));
-  return ids.map(id => ({ id, kind: byId.get(id) ?? '' }));
+  return (await readCurrentFactValues(readTx, ids)).flatMap(({ id, value }) => {
+    const edge = optionalRecord(value);
+    const kind = String(edge?.kind ?? '');
+    if (isTextbookLinkKind(kind) && !chapterConceptPair(edge, pageId)) return [];
+    return [{ id, kind }];
+  });
 }
 
 export const parseTextbookPulseClaim = (claim: Record<string, unknown>, pageId: string) => {
@@ -333,7 +337,7 @@ export async function projectTextbookPulse(
   const teaching = 'teaching';
   if (page.archived || !allowsPurpose(page.purpose, teaching)) return {};
   const pagePin = { id: factId(page.id), rev: page.rev as Revision, accessEpoch: page.accessEpoch as Tick };
-  const edgeRows = await textbookPulseKnowledgeEdges(tx, teaching);
+  const edgeRows = await textbookPulseKnowledgeEdges(tx, teaching, page.id);
   const proofs: TextbookPulseBlockProof[] = [];
   const blockEdgeIds = edgeIdsOf(edgeRows, 'explains', 'maps_to_chapter');
   for (const block of page.blocks) {

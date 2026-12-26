@@ -54,4 +54,21 @@ it.skipIf(!testDatabaseUrl)('MAN-284 upgrades v24 functions and historical sourc
     expect(await pending()).toContainEqual({ factId: material, rev: 2, textToEmbed: '修订 新正文' });
     await write([{ kind: 'retract', id: material, expectedRev: 2 as Revision }], 5);
     expect(await pending()).toEqual([]);
+    // MAN-601. The block-only link has no access dependency. Its downstream page does.
+    const linked = factId(stableId('block')), leaf = factId(stableId('downstream'));
+    const pinned = factId(stableId('frozen'));
+    const addPage = (id: typeof page, data: object) => ({
+      kind: 'create' as const, id, factType: 'activity.workspaceEntry', purpose,
+      data: { kind: 'page', body: '正文', ...data },
+    });
+    await write([
+      addPage(linked, { blocks: [{ body: { source: { fact: { id: page } } } }] }),
+      addPage(leaf, { basis: [{ id: linked }] }),
+      addPage(pinned, { basis: [{ id: page, rev: 1 }] }),
+    ], 6);
+    expect(await pending()).toEqual([]);
+    await write([{ kind: 'set_purpose', id: page, expectedRev: 1 as Revision, purpose }], 7);
+    expect((await pending()).map(row => row.factId).sort()).toEqual([page, linked, leaf].sort());
+    await write([{ kind: 'set_purpose', id: page, expectedRev: 2 as Revision, purpose: ['storage'] }], 8);
+    expect(await pending()).toEqual([]);
   }, { initialize: db => applyKernelSchema(db) }));

@@ -80,14 +80,24 @@ function authoringTarget(selection: string, mistakes: readonly NormalizedMistake
   };
 }
 
-async function resolveSourceMaterialHref(question: NormalizedBankQuestion): Promise<string> {
-  try {
-    const workspace = await api<{ materials?: { id?: string; title?: string }[] }>('/workspace');
-    const sourceTitle = (question.sourceLabel ?? question.title ?? '').replace(/\s*第\s*\d+\s*题\s*$/, '').trim();
-    const matches = (workspace.materials ?? []).filter(m => typeof m.id === 'string' && m.title === sourceTitle);
-    if (matches.length === 1) return `/materials/saved/${encodeURIComponent(matches[0]!.id!)}`;
-  } catch { /* fallback to originals list */ }
-  return '/materials?tab=originals';
+function resolveSourceMaterialHref(question: NormalizedBankQuestion) {
+  return question.sourceMaterialId ? '/materials/saved/' + encodeURIComponent(question.sourceMaterialId) : '/materials?tab=originals';
+}
+
+function practiceStatus(q: NormalizedBankQuestion) {
+  if (q.sourceTeachingRequired) return '原件尚未授权教学。请先核对来源，再决定是否开放。';
+  if (!q.teachingAuthorized) return '仅入库。需开放本题及所需来源的教学用途后再核对练习资格。';
+  if (q.compound) {
+    const { practiceRefs, partCount } = q.compound;
+    return `可练 ${practiceRefs.length}/${partCount} 小问。仅选获准且具备练习依据的小问，整组时长未估算。`;
+  }
+  if (q.status === 'release_ready') return '已获教学授权并通过验收，可正式判分。';
+  if (q.canPractice) return '已获教学授权，可非正式练习。尚未独立验收，请自行核对结果。';
+  if (q.status === 'restricted' || q.rejected) return '当前题版受限或验收未通过，核对并更正后才可继续。';
+  return q.status === 'draft'
+    ? '已获教学授权。缺作答格式或评分细则，组卷时长未估算。' +
+      (q.sourceMaterialId ? '可回原题卡核对，勾选已确认题目生成微卷。' : '需先补齐判分依据。')
+    : '已获教学授权。当前题版仍需独立验收，组卷时长未估算，暂不可正式判分。';
 }
 
 async function issueBankPaper(payload: PracticeQuestionPayload): Promise<{ href?: string; error?: string }> {
@@ -157,6 +167,9 @@ const FlatQuestionCard = memo(function FlatQuestionCard({
       {question.verificationSummary && <p className="mv2-author-label">{assessmentNote(question.verificationSummary)}</p>}
       {compound && question.summary && <div className="mv2-compound-summary"><Message text={question.summary} /></div>}
       <PromptDisclosure prompt={question.prompt} structure={question.structure} summary={question.summary} />
+      <p className="mv2-notice-text">{practiceStatus(question)}{' '}
+        {question.sourceMaterialId && <a href={resolveSourceMaterialHref(question)}>核对原题卡</a>}
+      </p>
       <div className="mv2-item-actions">
         {question.teachingAuthorized ? (
           compound
@@ -167,7 +180,7 @@ const FlatQuestionCard = memo(function FlatQuestionCard({
                 compound.practiceRefs.length === 0,
               )
             : question.canPractice && pracBtn(
-                isBusy ? '正在开练…' : '单题开练',
+                isBusy ? '正在开练…' : question.status === 'release_ready' ? '单题开练' : '非正式练习',
                 { kind: 'bank-question', title: question.title, prompt: question.prompt, sourceRef: question.sourceRef, ...optMeta },
               )
         ) : (
@@ -521,7 +534,7 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
       const text = serverMessage ?? (isConflict ? '记录状态已更新，正在刷新…' : fallbackErr);
       const sourceDenied = !includeSource && isConflict && code === SOURCE_TEACHING_REQUIRED_CODE;
       const link = sourceDenied
-        ? { linkHref: await resolveSourceMaterialHref(question), linkLabel: '去原件页开放教学权限' }
+        ? { linkHref: resolveSourceMaterialHref(question), linkLabel: '去原件页开放教学权限' }
         : undefined;
       const canRetry = includeSource && isConflict && code !== undefined && SOURCE_TEACHING_RETRYABLE_CODES.has(code);
       setTeachingNotice({

@@ -128,6 +128,65 @@ it('MAN-672 同主题并入已有章节，长前缀不冲突，重放不升版�
     await expect(textbook.get({ learner, id: first.pageId })).rejects.toMatchObject({ status: 403 });
   }));
 
+it('MAN-590 同块显式并发只标一次，胜者重放固定版本，撤权后连旧回执也不可用', () =>
+  runEnv(async ({ rooms, textbook, db }) => {
+    const learner = studioLearner;
+    for (const order of [['left', 'right'], ['right', 'left']]) {
+      const prefix = order[0] + '-append-';
+      const topic = '课堂练习问题'.repeat(6);
+      const title = '速度 $v = Δx / Δt$';
+      const blocks = [explain('intro', prefix), explain('extra', '另一处')].map(b => ({ ...b, title }));
+      const id = factId((await rooms.prepInBackground({ topic, minutes: 15, blocks, requestId: prefix + 'room' })).id);
+      await rooms.presentBlock(id, 'extra', { requestId: prefix + 'present' });
+      const initial = await rooms.distillBlock(id, 'intro', { requestId: prefix + 'initial' }, textbook);
+      expect((await textbook.get({ id: initial.pageId, learner })).title).toBe(title + ' · 第 1 段');
+      const before = await rooms.get(id);
+      const base = { id: 'a', parentId: null, body: { kind: 'text', text: '学习记录' } };
+      const target = await textbook.create({
+        learner, requestId: prefix + 'book', purpose: ['storage', 'teaching'], clientEditSeq: 0,
+        page: { title: prefix, blocks: [base] },
+      });
+      const run = (name: string, block = 'intro', targetPageId = target.id) =>
+        rooms.distillBlock(id, block, { requestId: prefix + name, targetPageId }, textbook);
+      // Pause the winner inside the learner lock so the second caller starts before the first commit.
+      const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      const collect = textbook.collectLesson;
+      textbook.collectLesson = async (...args) => {
+        entered.resolve();
+        await release.promise;
+        return collect(...args);
+      };
+      const first = run(order[0]!);
+      await entered.promise;
+      const second = run(order[1]!);
+      release.resolve();
+      const results = await Promise.allSettled([first, second]);
+      textbook.collectLesson = collect;
+      const winner = results.findIndex(r => r.status === 'fulfilled');
+      const success = results[winner];
+      if (success?.status !== 'fulfilled') throw new Error('两个请求均未写入');
+      expect(results[1 - winner]).toMatchObject({ status: 'rejected', reason: { status: 409 } });
+      const { pageId, blockId, rev } = success.value;
+      expect([pageId, rev]).toEqual([target.id, 2]);
+      const marks = { rev: before.rev + 1, handout: { rev: before.handout!.rev + 1 } };
+      expect(await rooms.get(id)).toMatchObject(marks);
+      await textbook.revise({ learner, id: pageId, expectedRev: 2, clientEditSeq: 3, requestId: prefix + 'edit',
+        edits: [{ kind: 'rewrite', blockId: base.id, body: { kind: 'text', text: '个人补充' } }] });
+      await expect(run(order[winner]!)).resolves.toMatchObject({ pageId, blockId, rev, classroom: marks });
+      await expect(run(order[1 - winner]!)).rejects.toMatchObject({ status: 409 });
+      await expect(run(order[winner]!, 'extra')).rejects.toMatchObject({ status: 409 });
+      await expect(run(order[winner]!, 'intro', initial.pageId)).rejects.toMatchObject({ status: 409 });
+      expect(await textbook.get({ id: pageId, learner })).toMatchObject({ rev: 3, title: prefix });
+      const replay = await rooms.distillBlock(id, 'intro', { requestId: prefix + 'initial' }, textbook);
+      expect(replay.classroom).toMatchObject(marks);
+      const archived = await rooms.mutate(id, 'archive', { requestId: prefix + 'archive', expectedRev: marks.rev });
+      const extra = await run('archive-extra', 'extra');
+      expect(extra.classroom).toMatchObject({ rev: archived.rev, handout: archived.handout });
+      await seedStudioFacts(db, [holdSeed(factId(stableId(prefix)), factId(pageId))]);
+      await expect(run(order[winner]!)).rejects.toMatchObject({ status: 404 });
+    }
+  }));
+
 it('MAN-672 开课待生成状态就绪后直接收录首块，依据固定到包含原讲义的课堂修订', () =>
   runEnv(async ({ db, rooms, textbook }) => {
     const sessionId = factId(stableId('pending-start'));

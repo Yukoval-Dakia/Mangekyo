@@ -492,7 +492,15 @@ function reviewMistake(
 
 async function readWorkbookReview(tx: k.ReadTransaction, preSubmit?: WorkbookPreSubmitAuthority): Promise<WorkbookReviewEntry[]> {
   const read = hc.storageRead(tx);
-  const [attempts, assessments] = await Promise.all([readWorkbookAttempts(tx, read, k.isFactUnavailable), allAssessments(tx)]);
+  const readers = k.snapshotFactReaders(tx);
+  const storage = readers(storagePurpose, () => true);
+  const [attempts, assessments] = await Promise.all([readWorkbookAttempts(tx, storage, k.isFactUnavailable), allAssessments(tx)]);
+  await storage.preloadFollowing(attempts.map(row => k.factId(row.attempt.paperId)));
+  await storage.preloadPinned(attempts.flatMap(({ attempt }) => attempt.paper.questions.flatMap(q => {
+    const refs = q.kind === 'bank' ? [q.sourceQuestionRef, ...q.sourceBasis]
+      : [...(q.sourceQuestionRef ? [q.sourceQuestionRef] : []), ...q.intakeBasis ?? []];
+    return refs.map(ref => ({ id: k.factId(ref.id), rev: ref.rev }));
+  })));
   const { attemptById, paperTitles, latestByKey, defaultHistory } = reviewHistory(attempts);
   const reviewResult = cr.memoWorkbookRead(async (id: k.FactId, rev: k.Revision) => {
     const row = attemptById.get(id);
@@ -500,19 +508,31 @@ async function readWorkbookReview(tx: k.ReadTransaction, preSubmit?: WorkbookPre
   });
   const entries = await projectWorkbookReview(
     tx, read, attempts, assessments,
-    pid => readPaperOrNull(tx, k.factId(pid), 'history').then(Boolean, error => (workbookUnavailable(error) ? false : Promise.reject(error))),
+    async pid => {
+      const fact = await openFact(storage, k.factId(pid));
+      if (fact?.type !== wb.workbookPaperType) return false;
+      try {
+        await readFrozenWorkbookBank(storage, wb.workbookPaper(fact.value), undefined, tx);
+        return true;
+      } catch (error) {
+        if (error instanceof wb.WorkbookSourceMismatch || workbookUnavailable(error)) return false;
+        throw error;
+      }
+    },
     (_, ref) => reviewResult(ref.id, ref.rev),
   );
   if (!entries.length) return [];
   const use = preSubmit?.purpose ?? storagePurpose;
   const maySend: WorkspaceSourceRecipient = preSubmit?.maySend ?? (() => true);
   const scope: RecurringErrorRead['scope'] = { learner: tx.learner, purpose: use, recipient: preSubmit?.recipient ?? 'learner' };
-  const authorized = k.snapshotFactReaders(tx)(use, maySend);
+  const authorized = readers(use, maySend);
   const observedThrough = await k.readLearnerClock(tx);
   const asOfAt = new Date().toISOString();
   const evidence = studioWorkbookEvidence(use, maySend);
   const birthOf = cr.memoWorkbookRead((ref: k.FactSnapshot['ref']) => readActivitySubmissionBirth(tx, ref, wb.workbookAttemptType));
-  const prepared = preSubmit?.openItem ?? await preSubmit?.prepareHistory?.(tx, scope, defaultHistory, maySend);
+  const extraHistory = await preSubmit?.loadHistory?.(tx, scope) ?? [];
+  const history = [...extraHistory, ...defaultHistory];
+  const prepared = preSubmit?.openItem ?? await preSubmit?.prepareHistory?.(tx, scope, history, maySend);
   const causeUse = use === wb.workbookResearchPurpose ? wb.workbookResearchPurpose : hc.purpose;
   const causes = prepared ? [] : (await readMisconceptions(tx, maySend, undefined, { purpose: causeUse })).items;
   const questionEvidence = async (source: wb.WorkbookSourceQuestionRef | undefined, through: k.Tick) => {
@@ -568,24 +588,28 @@ async function readWorkbookReview(tx: k.ReadTransaction, preSubmit?: WorkbookPre
     };
   };
   const reader: RecurringErrorRead = {
-    scope, openItem: prepared ?? openItem,
+    scope, openItem: cr.memoWorkbookRead(prepared ?? openItem),
     reopen: (_scope, ref) =>
       openFact(authorized, ref.id, ref.mode === 'following' ? { mode: 'following' } : { mode: 'pinned', rev: ref.rev }),
   };
-  const withLabels = workbookReviewLabels(tx, authorized, maySend);
-  return Promise.all(entries.map(async (item): Promise<WorkbookReviewEntry> => {
+  const withLabels = await workbookReviewLabels(tx, authorized, maySend, entries);
+  const projectEntry = async (item: ReviewEntry): Promise<WorkbookReviewEntry> => {
     const entry = await withLabels(item);
     const current = latestByKey.get(`${entry.paperId}/${entry.questionId}`);
     if (!current) return entry;
-    const extraHistory = (await preSubmit?.loadHistory?.(tx, scope, k.factId(entry.paperId))) ?? [];
     const cluster = await recurringErrorCluster(reader, {
       asOfAt, observedThrough, current: { submission: busWitnessOf(current.fact, 'pinned'), itemId: entry.questionId },
-      history: extraHistory.length ? [...extraHistory, ...defaultHistory] : defaultHistory,
+      history,
     });
     if (!cluster) return entry;
     const clusterRef = hc.stableId('recurring-error-cluster', current.id, String(current.rev), entry.questionId);
     return { ...entry, recurringErrorCluster: formatWorkbookErrorCluster(clusterRef, cluster, paperTitles) };
-  }));
+  };
+  const result: WorkbookReviewEntry[] = [];
+  for (let i = 0; i < entries.length; i += 16) {
+    result.push(...await Promise.all(entries.slice(i, i + 16).map(projectEntry)));
+  }
+  return result;
 }
 
 let sharedPacingHost: PythonDeriverHost | undefined;

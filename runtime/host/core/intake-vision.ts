@@ -23,7 +23,7 @@ import { digest } from '@mangekyo/executor-document-extraction/original';
 import {
   collectVisionOcrTelemetry, extractMultiPagePaperWithVisionOrFallback, isWeakVisionModel, mapVisionPageOutcomes,
   prepareVisionPdfPages, visionOcrEffectRecords,
-  type LocalExtractionResult, type MultiPageVisionPageOutcome, type VisionLlmConfig,
+  type LocalExtractionResult, type MultiPageVisionPageOutcome, type VisionLlmConfig, type VisionOcrCallTelemetry,
 } from '@mangekyo/executor-document-extraction/vision-ocr';
 import { pagePixelBox, type PaperOriginal } from '@mangekyo/executor-document-extraction/paper-extraction';
 import { paperPageProcessInstructions, refineIntakePaperProcess } from '@mangekyo/executor-document-extraction/paper-process-vision';
@@ -183,6 +183,7 @@ function visionPlan(value: VisionIntakeInput['value']) {
 
 async function refineScannedPage(
   source: VisionPage, { page, outcome }: ScannedPage, visionConfig: VisionLlmConfig | null, signal: AbortSignal, fetchPage: typeof fetch,
+  onQuestionUsage: NonNullable<Parameters<typeof refineIntakePaperProcess>[2]['onQuestionUsage']>,
 ) {
   const { originalSha256, sha256 } = source;
   const norm = outcome.normalized;
@@ -205,14 +206,20 @@ async function refineScannedPage(
     ...dimensions,
     toPixels: box => pagePixelBox(diagramBoxInEncodedPage(box, orientation), [0, 0, dimensions.width, dimensions.height]),
   });
+  let writingReceipt = false;
   try {
     const refined = await refineIntakePaperProcess(source, dimensions, {
       items, visionConfig, signal, fetch: fetchPage, question: paperProcessDecoders.question,
+      async onQuestionUsage(index, summary) {
+        writingReceipt = true;
+        await onQuestionUsage(index, summary);
+        writingReceipt = false;
+      },
     });
     return { outcome: bound, process: { ...refined, ...provenance } };
   } catch (error) {
     signal.throwIfAborted();
-    if (!(error instanceof Error)) throw error;
+    if (writingReceipt || !(error instanceof Error)) throw error;
     return { outcome: bound };
   }
 }
@@ -299,16 +306,16 @@ export function openVisionIntakeWork(
           const prompt = frozen.value.blindDrop ? blindDropOcrPrompt : buildVisionPaperOcrPrompt;
           try {
             const telemetryMeta = { totalPages, route: resolved?.route ?? 'custom', requestedModel: visionConfig?.model ?? '' };
+            const recordUsage = async (usage: readonly VisionOcrCallTelemetry[]) => {
+              const [record] = visionOcrEffectRecords(frozen.material.ref.id, frozen.document.ref.rev, ref, usage);
+              if (!record) return;
+              await host.lockedTx(async tx => {
+                await authorizeVisionIntake(tx, ref, frozen);
+                await tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, record));
+              });
+            };
             const scanned = await extractMultiPagePaperWithVisionOrFallback({
-              async onPage(page) {
-                const usage = collectVisionOcrTelemetry([page], telemetryMeta);
-                const [record] = visionOcrEffectRecords(frozen.material.ref.id, frozen.document.ref.rev, ref, usage);
-                if (!record) return;
-                await host.lockedTx(async tx => {
-                  await authorizeVisionIntake(tx, ref, frozen);
-                  await tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, record));
-                });
-              },
+              onPage: page => recordUsage(collectVisionOcrTelemetry([page], telemetryMeta)),
               pages: pageInputs.map(p => {
                 const opts = { filename: p.name, titleHint, pageNumber: p.page, totalPages };
                 const { systemPrompt, userPrompt } = prompt(opts);
@@ -327,7 +334,9 @@ export function openVisionIntakeWork(
             for (const scannedPage of scanned.pages) {
               const source = sources.get(scannedPage.page);
               if (!source) throw new StoppedIntakeWork();
-              const refined = await refineScannedPage(source, scannedPage, visionConfig, signal, fetchPage);
+              const refined = await refineScannedPage(source, scannedPage, visionConfig, signal, fetchPage,
+                (questionIndex, summary) => recordUsage([{ ...telemetryMeta, page: source.page, questionIndex, ...summary }]),
+              );
               outcomes.push({ page: scannedPage.page, outcome: refined.outcome });
               if (refined.process) process.push(refined.process);
             }
@@ -398,6 +407,31 @@ function paperVisionRead<T>(
   };
 }
 
+const pdfUnknown = 'pdf_diagnostic_outcome_unknown';
+const photoUnknown = 'effect_outcome_unknown';
+const unknownAttempt = (providerEffectId: string | null, code: string) => ({
+  status: 'unknown' as const, code, reason: '卷面识别发送结果尚未确定。',
+  ...(providerEffectId && { attempt: stableId('paper-attempt', providerEffectId) }),
+});
+
+// 终结活动可能先关闭这一代。只有持有者封闭了发送通道且内核已释放该次认领，才可更正它留下的未知状态。
+async function reconcileUnsent(
+  db: Db, ref: WorkRef, id: string, label: string, providerEffectId: string,
+) {
+  await studioHost(db).lockedTx(async tx => {
+    const [job] = await k.listWorkRows(tx, { slotTypes: [paperVisionSlot], slotKey: id, deriver: paperVisionDeriver });
+    if (!job || job.id !== ref.workId || job.generation !== ref.generation || job.executionRef !== ref.executionRef ||
+        !['blocked', 'cancelled'].includes(job.state)) return;
+    const [slot] = await k.listSlotStates(tx, { slotTypes: [paperVisionSlot], slotKey: id });
+    const error = slot?.lastError;
+    if (!k.isRecord(error) || error.status !== 'unknown' || error.code !== (label === pdfVisionLabel ? pdfUnknown : photoUnknown) ||
+        error.attempt !== stableId('paper-attempt', providerEffectId) || await k.hasUnsettledSessionEffect(tx, id, label)) return;
+    await tx.withLearnerWrite(tick => k.markSlotFailed(tx, paperVisionSlot, id, {
+      status: 'failed', code: 'paper_vision_unsent', reason: '本次识别未发出，请核对后重试。',
+    }, tick));
+  });
+}
+
 // 整页和细读共用凭据时，首次进入传输后即不得因后续失败而释放。
 function paperVisionAttempt(transport: typeof fetch) {
   let sent = false;
@@ -407,13 +441,51 @@ function paperVisionAttempt(transport: typeof fetch) {
     sent = true;
     return transport(input, init);
   };
-  return {
-    send, wasSent: () => sent,
-    cancelUnsent() {
-      stopped.abort();
-      return !sent;
-    },
+  const cancelUnsent = () => {
+    stopped.abort();
+    return !sent;
   };
+  type Effect = Parameters<typeof k.runEffect>;
+  async function run(db: Db, ref: WorkRef, request: Effect[1], invoke: Effect[2], authorize: Effect[3], basis?: Effect[4]) {
+    let failed: { id: string; error: unknown } | undefined;
+    try {
+      return await k.runEffect(db, { ...request, cancelUnsent }, async (id, check) => {
+        try { return await invoke(id, check); }
+        catch (error) {
+          failed = { id, error };
+          throw error;
+        }
+      }, authorize, basis);
+    } catch (error) {
+      // 释放事务失败会抛出另一个错误。观察者、已发送或未完成释放均不能据此解锁。
+      if (failed && failed.error === error && stopped.signal.aborted && !sent)
+        await reconcileUnsent(db, ref, request.ownerId, request.label, failed.id);
+      throw error;
+    }
+  }
+  return { send, wasSent: () => sent, run };
+}
+
+export function runPdfVisionStage(
+  db: Db, ref: WorkRef, ownerId: string, stepKey: string, input: k.Json,
+  authorize: (tx: ReadTransaction) => Promise<void>,
+  invoke: (send: typeof fetch, checkDispatch: (tx: DbTransaction) => Promise<void>) => Promise<k.Json>,
+) {
+  const host = studioHost(db);
+  const identity = { ownerKind: 'session' as const, ownerId, label: pdfVisionLabel, stepKey };
+  const attempt = paperVisionAttempt(boundedVisionFetch);
+  let claimed = false;
+  return attempt.run(db, ref, { ...identity, learner: host.learner, input }, async (_, checkDispatch) => {
+    claimed = true;
+    return invoke(attempt.send, checkDispatch);
+  }, async tx => {
+    await authorize(tx);
+    if (claimed) return;
+    // 在认领锁内绑定观察到的未决凭据，避免持有者已释放后才落下迟到的 unknown。
+    const [prior] = await k.listEffectRows(tx, { ...identity, state: 'started' });
+    if (prior) await k.failWork(host.boundDb(tx), ref, (bound, tick) =>
+      k.markSlotFailed(bound, paperVisionSlot, ownerId, unknownAttempt(prior.providerEffectId, pdfUnknown), tick));
+  });
 }
 
 export function openPaperReturnVision(
@@ -537,7 +609,7 @@ export function openPaperReturnVision(
       }, signal);
       await page.confirm();
       const result = await diagnosePdfReturnPage(
-        db, page.read, page.confirm, target, tick, signal ?? new AbortController().signal, replayOnly, pdfStagePrefix(scope),
+        db, ref, page.read, page.confirm, target, tick, signal ?? new AbortController().signal, replayOnly, pdfStagePrefix(scope),
       );
       await publishPdf(ref, request, result);
     } catch (error) {
@@ -571,13 +643,15 @@ export function openPaperReturnVision(
   async function executePageVision(
     workRef: k.WorkRef, terminal: boolean, signal?: AbortSignal, delivery?: { executionRef: string; attempt: number },
   ) {
-    const ref = delivery ? { ...workRef, executionRef: delivery.executionRef } : workRef;
-    if (ref.learner !== host.learner) return;
-    const work = await k.readWork(db, ref);
+    const delivered = delivery ? { ...workRef, executionRef: delivery.executionRef } : workRef;
+    if (delivered.learner !== host.learner) return;
+    const work = await k.readWork(db, delivered);
     if (!work || work.slotType !== paperVisionSlot || work.deriver !== paperVisionDeriver) return;
     const id = k.factId(work.slotKey);
     const job = await host.snapshot(tx => visionWork(tx, id));
-    if (!job || job.id !== ref.workId || job.generation !== ref.generation) return;
+    if (!job?.executionRef || job.id !== delivered.workId || job.generation !== delivered.generation ||
+        (delivered.executionRef && delivered.executionRef !== job.executionRef)) return;
+    const ref = { ...delivered, executionRef: job.executionRef };
     const deferVerification = async (error: RequestError) => {
       // Only the existing Temporal failure activity retries. Never start a workflow on each outage.
       if ((delivery?.attempt ?? 3) < 3) throw error;
@@ -603,13 +677,10 @@ export function openPaperReturnVision(
     }
     const identity = { ownerKind: 'session' as const, ownerId: id, stepKey: ref.generation, label: paperVisionDeriver };
     const attempt = paperVisionAttempt(fetch);
-    let claimed = false;
     const close = (cancel = false) => (cancel ? k.cancelWork : k.failWork)(db, ref, async (tx, tick) => {
-      const receipt = await k.readEffectReceipt(tx, identity);
-      if ((!claimed || attempt.wasSent()) && receipt && receipt.state !== 'done') {
-        await k.markSlotFailed(tx, paperVisionSlot, id, {
-          status: 'unknown', code: 'effect_outcome_unknown', reason: '卷面识别发送结果尚未确定。',
-        }, tick);
+      const [receipt] = await k.listEffectRows(tx, identity);
+      if (receipt && receipt.state !== 'done') {
+        await k.markSlotFailed(tx, paperVisionSlot, id, unknownAttempt(receipt.providerEffectId, photoUnknown), tick);
       }
     });
     const config = await resolveVision();
@@ -644,19 +715,21 @@ export function openPaperReturnVision(
           kind: 'fact', id: f.ref.id, rev: f.ref.rev, accessEpoch: f.accessEpoch, mode: 'following',
         })),
       });
-      const effect = await k.runEffect(db, {
-        ...identity, learner: ref.learner, input: { fingerprint }, cancelUnsent: attempt.cancelUnsent,
+      const effect = await attempt.run(db, ref, {
+        ...identity, learner: ref.learner, input: { fingerprint },
       }, async (_, checkDispatch) => {
-        claimed = true;
         const bytes = await (options.readPage ?? openIntakeObjects(db).readPage)(id, 1, original);
         const result = await extract({ ...original, bytes }, config, assignment.page, printed.allowed, async tx => {
           await current(tx);
           await checkDispatch(tx);
         }, verified.confirm, signal, attempt.send);
         // The extractor can return no page even when the network reply was lost.
-        if (!result && attempt.wasSent()) throw new Error('卷面识别未收到可验证的结果。');
-        return (result ?? null) as k.Json;
-      }, authorize, { manifest, work: { ...workRef, ownerSlot: work } });
+        if (!result) {
+          if (attempt.wasSent()) throw new Error('卷面识别未收到可验证的结果。');
+          throw new RequestError(422, '未能读取卷面，请核对原图后重试。');
+        }
+        return result as k.Json;
+      }, authorize, { manifest, work: { ...ref, ownerSlot: work } });
       if (effect.kind === 'unknown') {
         const attempt = await prior();
         if (attempt?.state === 'done' || attempt?.state === 'started') throw new Error('卷面识别发送结果尚未确定。');
@@ -855,7 +928,7 @@ const boundedVisionFetch: typeof fetch = (input, init) => {
 };
 
 async function diagnosePdfReturnPage(
-  db: Db, open: (tx: ReadTransaction) => Promise<DiagnosticPage>, confirm: () => Promise<void>,
+  db: Db, ref: WorkRef, open: (tx: ReadTransaction) => Promise<DiagnosticPage>, confirm: () => Promise<void>,
   target: VisionTarget | null, requested: Tick, signal: AbortSignal, replayOnly: boolean, stagePrefix: string,
 ) {
   const host = studioHost(db);
@@ -935,14 +1008,9 @@ async function diagnosePdfReturnPage(
       if (replayOnly && !receipts.some(r => r.stepKey === stepKey)) {
         throw new RequestError(409, '本页还有未完成的识别步骤，请重试。');
       }
-      const attempt = paperVisionAttempt(boundedVisionFetch);
-      const effect = await k.runEffect(
-        db,
-        {
-          learner: host.learner, ownerKind: 'session', ownerId: fact.ref.id, label: pdfVisionLabel, input,
-          stepKey, cancelUnsent: attempt.cancelUnsent,
-        },
-        async (_id, checkDispatch) => {
+      const effect = await runPdfVisionStage(
+        db, ref, fact.ref.id, stepKey, input, authorize,
+        async (send, checkDispatch) => {
           const output = await readPdfProcessVision(image, {
             slots, stage: stage.verifyMarks ? 'page' : 'question', visionConfig: target.config,
             ...(red ? { annotationUrl: `data:image/png;base64,${red.toString('base64')}` } : {}),
@@ -951,7 +1019,7 @@ async function diagnosePdfReturnPage(
             ...authorizedFetchChannel(host, async tx => {
               await checkDispatch(tx);
               await authorize(tx);
-            }, signal, attempt.send, confirm),
+            }, signal, send, confirm),
           });
           if (output.kind === 'empty') return { kind: 'empty' };
           const { output: rows, usage } = output.result;
@@ -963,7 +1031,6 @@ async function diagnosePdfReturnPage(
             },
           };
         },
-        authorize,
       );
       if (effect.kind === 'done' && k.isRecord(effect.result)) {
         if (effect.result.kind === 'read' && 'rows' in effect.result) {

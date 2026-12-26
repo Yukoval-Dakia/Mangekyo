@@ -28,17 +28,18 @@ import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-is
 import { listMemoryHolds } from './memory-holds.ts';
 import type { GardeningYellowProposal } from '@mangekyo/module-companion/views/kb-gardening';
 import {
-  assertUnburned, classifyTypedKernelError, commandId, ExternalSourceTemporaryError, ExternalSourceUncheckedError,
-  factId, isFactUnavailable, isFactWitnessMismatch, isJson, isRecord, iterateObjectCatalog, LifecycleError,
+  assertUnburned, classifyTypedKernelError, commandId, factId, isExternalSourceTransientError,
+  isFactUnavailable, isFactWitnessMismatch, isJson, isRecord, iterateObjectCatalog, LifecycleError,
   listReadableFactRefs, patchEffectResult, readEffectReceipt, readFactsWithRevs, readProposalById, readRecordedCommand,
   readSupersedingFacts, stableId, undoCommand, workerStorage,
   type CommandHooks, type CommandId, type CommandReceipt, type Db, type DbTransaction, type FactId, type Json,
-  type LearnerId, type ReadContext, type ReadTransaction, type Revision,
+  type ExternalSourceCheck, type LearnerId, type ReadContext, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { type GardeningGreenRow } from '@mangekyo/module-companion/views/kb-gardening-view';
 import { manageStandingDirectiveCommand } from '@mangekyo/module-companion/views/standing-directive';
 import { DAY_MS } from '@mangekyo/module-learner/views/mastery';
 import { createStudioCommandHooks } from './command-hooks.ts';
+import { externalSourceReadScope } from './external-source-host.ts';
 import { endpointDigest, endpointFactId, RequestError, requestError } from './endpoint-kit.ts';
 import {
   parseRequest, storageRead, studioHost, studioLearner, studioModule, textbookUndoId, ulidExact,
@@ -651,7 +652,7 @@ export function classifyDecisionError(error: unknown): ClassifiedDecisionError |
       code: error.code ?? (error.status === 410 ? 'erased' : 'deletion_watermark_stale'), retryable: false,
     };
   }
-  if (error instanceof ExternalSourceUncheckedError || error instanceof ExternalSourceTemporaryError) {
+  if (isExternalSourceTransientError(error)) {
     return { status: 503, message: '暂时无法核对外部来源，请稍后重试。', code: 'source_unavailable', retryable: false };
   }
   if (error instanceof KnowledgeMergeConflict || error instanceof QuestionMetaConflict) {
@@ -761,11 +762,27 @@ async function retirePlaybook(db: Db, proposalId: string, id: CommandId, body: R
   });
 }
 
+export const proposalReviewActions = (id: string) => {
+  const action = (decision: 'accept' | 'reject') => ({
+    method: 'POST' as const, path: `/api/proposals/${encodeURIComponent(id)}/${decision}`,
+  });
+  return { accept: action('accept'), reject: action('reject') };
+};
+
+export type ProposalScope = { type: 'content.createKnowledgeEdge' } | { type: 'content.reviseTextbookPage'; pageId: string };
+
 export async function handleUnifiedProposalDecision(
   db: Db, handlers: {
-    canAcceptQuestionChange(tx: ReadTransaction, type: string, input: unknown, purpose: string): Promise<boolean>;
+    canAcceptQuestionChange(
+      tx: ReadTransaction, type: string, input: unknown, purpose: string, check?: ExternalSourceCheck,
+    ): Promise<boolean>;
     relationReview: Record<'accept' | 'reject', (id: string) => Promise<unknown>>;
-    textbook: { proposal(scope: { learner: LearnerId; id: string }, id: string, selection: 'accept' | { blockIds: unknown }): Promise<unknown> };
+    textbook: {
+      proposal(
+        scope: { learner: LearnerId; id: string }, id: string,
+        selection: 'accept' | { blockIds: unknown; retainHistorical?: unknown },
+      ): Promise<unknown>;
+    };
     companionProposal?: (
       proposalId: string,
       action: 'accept' | 'reject',
@@ -773,21 +790,22 @@ export async function handleUnifiedProposalDecision(
       body: Record<string, unknown>,
     ) => Promise<unknown>;
   },
-  proposalId: string, action: 'accept' | 'reject', body: Record<string, unknown> = {},
+  proposalId: string, action: 'accept' | 'reject', body: Record<string, unknown> = {}, scope?: ProposalScope,
 ) {
   const id = commandId(stableId('proposal-decision', action, proposalId));
   const status = action === 'accept' ? 'confirmed' as const : 'rejected' as const;
   const decision = (commandType: string, receipt?: CommandReceipt) => ({
     status, proposalId, commandType, ...(receipt && { commandId: receipt.commandId, wrote: receipt.wrote }),
   });
-  if (proposalId.startsWith(RETIRE_PLAYBOOK_PREFIX)) {
+  if (!scope && proposalId.startsWith(RETIRE_PLAYBOOK_PREFIX)) {
     const receipt = action === 'accept' ? await retirePlaybook(db, proposalId, id, body).catch(translateProposalError) : undefined;
     return decision('learner.retirePlaybook', receipt);
   }
   if (!ulidExact.test(proposalId)) throw requestError(400, '提议标识无效。', 'invalid_request', 'proposalId');
   const host = studioHost(db);
   const proposal = await host.snapshot(tx => readProposalById(tx, commandId(proposalId)));
-  if (!proposal) throw requestError(404, '找不到该提议。', 'proposal_not_found');
+  if (!proposal || (scope && proposal.type !== scope.type))
+    throw requestError(404, '找不到该提议。', 'proposal_not_found');
   if (proposal.type === 'content.createKnowledgeEdge') return handlers.relationReview[action](proposalId);
   if (COMPANION_PROPOSAL_TYPES.has(proposal.type)) {
     if (!handlers.companionProposal) {
@@ -798,21 +816,30 @@ export async function handleUnifiedProposalDecision(
   const input = isRecord(proposal.input) ? proposal.input : {};
   if (proposal.type === 'content.reviseTextbookPage') {
     const pageId = input.id;
+    if (scope?.type === 'content.reviseTextbookPage' && pageId !== scope.pageId)
+      throw requestError(404, '找不到该提议。', 'proposal_not_found');
     if (typeof pageId !== 'string' || !ulidExact.test(pageId)) throw requestError(400, '教材提议缺少有效页标识。');
     const tbScope = { learner: studioLearner, id: pageId };
     if (action === 'reject') return handlers.textbook.proposal(tbScope, proposalId, { blockIds: [] });
-    if (!Object.keys(body).length) return handlers.textbook.proposal(tbScope, proposalId, 'accept');
+    if (!scope && !Object.keys(body).length) return handlers.textbook.proposal(tbScope, proposalId, 'accept');
     const { blockIds } = body;
     if (!Array.isArray(blockIds) || !blockIds.length) {
       throw requestError(400, '请明确选择要采纳的教材块。', 'invalid_field', 'blockIds');
     }
-    return handlers.textbook.proposal(tbScope, proposalId, { blockIds });
+    return handlers.textbook.proposal(tbScope, proposalId, { blockIds, retainHistorical: body.retainHistorical });
   }
   const modName = proposal.type.split('.')[0] ?? '';
   if (!PROPOSAL_MODULES.has(modName)) throw requestError(400, `暂不支持审批该类提议：${proposal.type}`);
   const handle = host.commandHandler([await studioModule(modName)], createStudioCommandHooks({}));
   const purpose = proposal.type === 'learner.retirePlaybook' && input.liftId != null
     ? 'background-research' : (proposal.purpose || 'storage');
+  const review = action === 'accept' && proposal.state === 'pending' && proposal.type === 'content.proposeQuestionMeta'
+    ? externalSourceReadScope(db, studioLearner) : undefined;
+  if (review) {
+    const available = await review.read((tx, check) =>
+      handlers.canAcceptQuestionChange(tx, proposal.type, proposal.input, purpose, check)).catch(translateProposalError);
+    if (!available) throw requestError(409, '题目或依据已变化，请重新查看待审建议。', 'proposal_unavailable');
+  }
   const receipt = await handle.decideProposal({
     learner: studioLearner, id,
     type: proposal.type, purpose, proposalId: commandId(proposalId), selection: action,
@@ -828,7 +855,7 @@ export async function handleUnifiedProposalDecision(
       await verifyGraphProposalAdmission(tx, proposal.type, proposedInput, purpose);
     }
     if ((proposal.type === 'content.proposeQuestionMeta' || proposal.type === 'content.correctQuestion') &&
-        !await handlers.canAcceptQuestionChange(tx, proposal.type, proposedInput, purpose)) {
+        !await handlers.canAcceptQuestionChange(tx, proposal.type, proposedInput, purpose, review?.check(tx))) {
       throw requestError(409, '题目或依据已变化，请重新查看待审建议。', 'proposal_unavailable');
     }
     return proposedInput;

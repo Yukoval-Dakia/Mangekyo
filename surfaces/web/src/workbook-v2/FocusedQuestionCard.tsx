@@ -35,6 +35,7 @@ import {
 import { extractBankSchemaSlots, replaceBankAnswerRow, type BankSchemaSlot } from './sitting-draft.ts';
 import { questionBindings, workbookCapture } from './mkx-question.ts';
 import { TopologyAnswerEditor } from './TopologyAnswerEditor.tsx';
+import { QuestionDiagram } from './QuestionDiagram';
 import { TransferBridgeStrip } from './TransferBridgeStrip.tsx';
 import { parseTraceSteps, TraceInputEditor, type TraceStepEntry } from './TraceInputEditor.tsx';
 import type {
@@ -633,6 +634,7 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
           <MathText text={foldTexEscapes(stemText)} />
         </MarkLayer>
       </div>
+      {question.kind !== 'bank' && <QuestionDiagram diagram={question.diagramOverlay} />}
       <StructuredBlocks key={question.id} blocks={blocks} capture={hasMkx && question.kind === 'bank'
         ? workbookCapture(schemaSlots, isStructuredBank, submitted ? rawShownAnswer ?? '' : answer,
           Boolean(disabled || submitted), next => onAnswer(question.id, next))
@@ -780,6 +782,7 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
               )}
               {(feedback?.explanation || hintLadder?.solution || masterFirst30s) && (
                 <MasterCraftPanel
+                  prompt={question.prompt}
                   cleanSolution={feedback?.explanation != null ? assessmentNote(feedback.explanation) : hintLadder?.solution ?? null}
                   masterFirst30s={masterFirst30s ?? null} heading="解析与审题视角" />
               )}

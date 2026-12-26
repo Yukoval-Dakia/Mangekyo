@@ -574,17 +574,18 @@ export function TodayCommuteAudio({
 
   const selectedIdx = position?.index ?? null;
   const target = briefing && bookmarkTarget(briefing, selectedIdx, timeZone, generation);
+  const duration = briefing ? `约 ${Math.max(1, Math.round(briefing.totalEstimatedSec / 60))} 分钟` : '';
   const playLabel = audio.loading ? '准备音频中…'
     : expired ? '重新获取通勤串讲'
     : playingIdx !== null ? (paused ? '继续通勤串讲' : '暂停通勤串讲')
-      : offline ? '听已缓存通勤串讲' : '听 5 分钟通勤串讲';
+      : offline ? '听已缓存通勤串讲' : `听通勤串讲${duration ? ' · ' + duration : ''}`;
 
   return (
     <Disclosure
       variant="card"
       summary={
         <span className="tv2-copilot-summary">
-          <span>离屏带走 · 口袋折叠卡与 5 分钟通勤音频</span>
+          <span>离屏带走 · 口袋折叠卡与通勤音频{duration && `（${duration}）`}</span>
           <Chip>只听不考</Chip>
         </span>
       }
@@ -633,8 +634,8 @@ export function TodayCommuteAudio({
             <div className="tv2-section-head">
               <strong>{briefing.mediaSession.title}</strong>
               <span className="tv2-muted">
-                {playingIdx !== null ? `第 ${playingIdx + 1} / ${briefing.segments.length} 段 · ` : ''}约{' '}
-                {Math.max(1, Math.round(briefing.totalEstimatedSec / 60))} 分钟 · 零公式口语
+                {playingIdx !== null ? `第 ${playingIdx + 1} / ${briefing.segments.length} 段 · ` : ''}
+                {duration} · 零公式口语
                 {playingIdx === null && ttsNotice.text && ' · 静音文字模式'}
               </span>
             </div>

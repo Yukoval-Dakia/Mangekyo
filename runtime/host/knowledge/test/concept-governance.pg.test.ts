@@ -16,6 +16,8 @@ import { knowledgeNameId, openKnowledgeEntity } from '@mangekyo/module-content/v
 import { intakeIdFor, stableId, studioHost } from '../../core/identity.ts';
 import { intakeWriteTargets, openIntake } from '../../core/intake.ts';
 import { conceptScopes } from '../../core/intake-concepts.ts';
+import { createStudioCommandHooks } from '../../core/command-hooks.ts';
+import { openIqdb } from '../iqdb.ts';
 import { listMemoryHolds } from '../../core/memory-holds.ts';
 import { gardeningRoutePack } from '../kb-gardening.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
@@ -36,14 +38,83 @@ const write = (
   host: ReturnType<typeof studioHost>,
   run: (tx: Parameters<typeof seedStudioFact>[0], tick: Parameters<typeof seedStudioFact>[1]) => unknown,
 ) => host.lockedTx(tx => tx.withLearnerWrite(async tick => { await run(tx, tick); }));
-async function captureText(intake: ReturnType<typeof openIntake>, requestId: string, filename: string, text: string) {
+async function captureText(
+  intake: ReturnType<typeof openIntake>, requestId: string, filename: string, text: string, purposePreset = 'learning',
+) {
   const doc = await intake.capture({
     requestId, deletionWatermark: (await intake.lifecycle.state()).watermark,
-    filename, bytes: Buffer.from(text), purposePreset: 'learning',
+    filename, bytes: Buffer.from(text), purposePreset,
   });
   if (!('id' in doc)) throw Error();
   return doc;
 }
+
+studioPgTest('MAN-656 登记答案仅延续同卷授权，跨卷同名冲突可移除后重试', db => withConfig('reference-', async () => {
+  const [capture, content, activity] = await loadStudioTestModules('capture', 'content', 'activity');
+  const intake = openIntake(db, capture, content);
+  await using http = await startStudioHttp(db, { intake });
+  const post = studioJsonApi<{ conceptIds: string[]; questionIds: string[] }>(http.origin);
+  const a = await captureText(intake, 'sheet-a1', 'a.txt', '1+1', 'save_only');
+  const b = await captureText(intake, 'sheet-b1', 'b.txt', '1+1');
+  const tag = '加法', item = { draftId: 'one', title: '题', stem: '1+1' };
+  const confirm = (id: string, requestId: string, rev: number, tags = [tag], purpose = 'teaching', intakeRev = rev) =>
+    post('POST', '/api/materials/' + id + '/confirm-drafts', {
+      mode: 'bank', requestId: 'bank-' + requestId, confirmedByLearner: true,
+      expectedMaterialRev: rev, expectedIntakeRev: intakeRev,
+      purpose, linkConcepts: !!tags.length, items: [{ ...item, conceptTags: tags,
+        ...(purpose === 'teaching' && { confirmedAnswer: '2' }) }],
+    });
+  const saved = await confirm(a.id, 'save', 1, [tag], 'storage');
+  expect(saved.status).toBe(201);
+  const id = saved.body.conceptIds[0]!;
+  expect(await confirm(b.id, 'other', 1)).toMatchObject({ status: 409,
+    body: { code: 'intake_concept_conflict', conflicts: [{ id, title: tag }] } });
+  expect((await confirm(b.id, 'adjusted', 1, [])).status).toBe(201);
+  await post('POST', '/api/materials/' + a.id + '/enable-learning', {
+    expectedRev: 1, expectedMaterialRev: 1, teachingConfirmed: true, backgroundResearch: false,
+  });
+  const current = await intake.metadata(a.id);
+  const repeat = () => confirm(a.id, 'same', current.materialRev, [tag], 'teaching', current.revision);
+  const result = await repeat();
+  expect(result).toMatchObject({ status: 201, body: { conceptIds: [id], createdConceptCount: 0 } });
+  expect(await repeat()).toEqual(result);
+  const key = await knowledgeNameId('concept', tag);
+  await studioHost(db).snapshot(tx => studioHost(db).read(tx, 'teaching').fact(key, { mode: 'following' }));
+  const c = await captureText(intake, 'sheet-c1', 'c.txt', '1+1', 'save_only');
+  const linked = (await confirm(c.id, 'third', 1, ['求和'], 'storage')).body;
+  const bank = openIqdb(
+    db, false, async () => { throw Error(); }, content, createStudioCommandHooks(), activity, capture,
+  );
+  await bank.setTeaching(linked.questionIds[0]!, {
+    requestId: 'via-bank', expectedRev: 1, allowed: true, includeSourceMaterial: true,
+  });
+  const meta = await intake.metadata(c.id);
+  expect(await confirm(c.id, 'answer', meta.materialRev, ['求和'], 'teaching', meta.revision))
+    .toMatchObject({ status: 201, body: { conceptIds: linked.conceptIds, questionIds: linked.questionIds } });
+}));
+
+studioPgTest('MAN-615 无效题组不写，忽略客户端判定，重放保留本人覆盖', async db => {
+  await using http = await startStudioHttp(db, {});
+  const api = studioJsonApi<{ id: string }>(http.origin), path = '/api/materials/packet-triage';
+  const item = { id: 'q', stem: '求两段之和', kcIds: ['fake'] };
+  const body = { requestId: 'op', packetId: 'p', title: '卷', items: [item],
+    kcMastery: { fake: { state: 'observed', n_indep: 10, r_now: 0.2 } },
+    verifierResults: { q: { missingCondition: true, evidenceTrace: 'fake' } } };
+  const send = (extra = {}) => api('POST', path, { ...body, ...extra });
+  for (const items of [[], [item, item], [{ ...item, kcIds: [{}] }]]) expect((await send({ items })).status).toBe(400);
+  const [a, b] = await Promise.all([send(), send()]);
+  expect(a).toMatchObject({ status: 201, body: { triage: { selective: [{ id: 'q' }], errataMines: [] } } });
+  expect(a.body).toEqual(b.body);
+  const url = path + '/' + a!.body.id;
+  const skip = await api('POST', url + '/restore', { itemId: 'q', decision: 'skip' });
+  expect((await send()).body).toEqual(skip.body);
+  expect((await send({ title: '另一卷' })).status).toBe(409);
+  expect((await send({ requestId: 'next' })).body).toEqual(skip.body);
+  await studioHost(db).snapshot(async tx => {
+    const record = await studioHost(db).read(tx, 'storage').fact(factId(a!.body.id), { mode: 'following' });
+    expect(record.ref.rev).toBe(3);
+  });
+});
 
 studioPgTest('MAN-672 拍卷复用获准别名，暂缓、私有和撤回实体不能被教学链接', db => withConfig('concept-intake-', async () => {
   const [capture, content, companion] = await loadStudioTestModules('capture', 'content', 'companion');
@@ -229,9 +300,9 @@ for (const first of ['无学科', '数学']) studioPgTest(`MAN-672 向量同名�
     await checkDenied('withdrawn');
   }));
 
-studioPgTest('MAN-672 学习者核对双方修订后合并，保留主概念与副概念原创历史', async db => {
-  const [content, learner, activity, companion] =
-    await loadStudioTestModules('content', 'learner', 'activity', 'companion');
+studioPgTest('MAN-672 学习者核对双方修订后合并，保留主概念与副概念原创历史', db => withConfig('merge-', async () => {
+  const [content, learner, activity, companion, capture] =
+    await loadStudioTestModules('content', 'learner', 'activity', 'companion', 'capture');
   const { send, sendAs } = studioTestCommands(db, [content, activity, companion], 'governance', 'storage');
   const host = studioHost(db);
   const route = gardeningRoutePack(db, { content, learner, carePause: { paused: async () => false } });
@@ -241,8 +312,10 @@ studioPgTest('MAN-672 学习者核对双方修订后合并，保留主概念与�
   );
   const url = '/api/kb/gardening', examples = ['left', 'right'];
   for (const name of examples) {
+    const asset = simpleQuestionAsset('1+1');
+    asset.blocks.push({ id: 'answer', parentId: null, body: { kind: 'text', text: '2' } });
     await send('content.saveQuestion', 'copy-' + name, {
-      id: stableId('copy', stableId(name)), purpose: 'teaching', asset: simpleQuestionAsset('1+1'),
+      id: stableId('copy', stableId(name)), purpose: 'teaching', asset,
     });
   }
   await write(host, async (tx, tick) => {
@@ -283,18 +356,21 @@ studioPgTest('MAN-672 学习者核对双方修订后合并，保留主概念与�
   }
   const paperId = factId(stableId('paper')), submittedAt = new Date().toISOString();
   const sourceId = factId(stableId('copy', from)), edgeId = stableId('targets', from);
+  const { id: materialId } = await captureText(openIntake(db, capture, content), 'merge-sheet', 'sheet.txt', '1+1');
   const witness = { rev: 1, epoch: '0', type: 'content.asset' };
   const copy = workbookPaper({
-    title: '练习', savedAt: submittedAt, materialId: null,
+    title: '练习', savedAt: submittedAt, materialId,
     questions: [{
       id: 'q1', kind: 'exact', prompt: '1+1', answers: ['2'], selfCheck: false, conceptIds: [from],
       sourceQuestionRef: { id: sourceId, rev: 1 },
       intakeBasis: [
+        { ...witness, id: materialId, type: materialType },
+        { ...witness, id: intakeIdFor(factId(materialId)), type: intakeFactType },
         { ...witness, id: from }, { ...witness, id: sourceId }, { ...witness, id: edgeId, type: 'content.knowledgeEdge' },
       ],
     }],
   });
-  await send('activity.saveWorkbookPaper', 'paper', { id: paperId, data: copy });
+  await send('activity.saveWorkbookPaper', 'paper', { id: paperId, data: copy, expectedIntakeRev: 1 });
   await displayPaperItems(openWorkbook(db, activity), paperId, 1, ['q1']);
   await send('activity.submitWorkbookAttempt', 'submit', {
     id: stableId('submission'), data: { paperId, requestId: stableId('request'), submittedAt, answers: { q1: '2' } },
@@ -353,4 +429,4 @@ studioPgTest('MAN-672 学习者核对双方修订后合并，保留主概念与�
     const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, read, 'teaching'));
     expect([graph.redirects.has(from), await verifyPaperSources(tx, copy, access)]).toEqual([false, undefined]);
   });
-});
+}));

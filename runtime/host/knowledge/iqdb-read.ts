@@ -8,7 +8,8 @@ import {
   presentationFact, workbookPresentationType,
 } from '@mangekyo/module-activity/views/workbook-presentation-values';
 import { questionAsset } from '@mangekyo/module-content/views/asset-contract';
-import { questionStateId } from '@mangekyo/module-content/views/question-state';
+import { questionStateId, questionVerificationKey, readQuestionState } from '@mangekyo/module-content/views/question-state';
+import { memoAsync } from '@mangekyo/module-activity/views/validation';
 import { addSetValue } from '@mangekyo/module-content/views/content-guard';
 import { conceptLinksFromSnap } from '@mangekyo/module-content/views/knowledge-edge';
 import { questionVerificationDeriver, questionVerificationType } from '@mangekyo/module-content/views/question-verification';
@@ -27,7 +28,9 @@ export async function bankExposureCounts(tx: ReadTransaction, held: ReadonlySet<
     return event.kind === 'bank_display' ? [event] : [];
   });
   const counts = new Map<string, number>();
-  const read = teachingRead(tx);
+  const snapshots = snapshotFactReaders(tx)(purpose, () => true);
+  await snapshots.preloadPinned(displays.map(d => d.owner));
+  const read = { ...snapshots, fact: snapshots.fact as ReadContext['fact'] };
   for (const group of Map.groupBy(displays, d => JSON.stringify([d.owner, d.epoch])).values()) {
     const first = group[0]!;
     const shown = await resolveBankDisplays(read, first.owner, group.map(d => d.itemId), first);
@@ -84,14 +87,13 @@ function questionConceptIndex(links: ReturnType<typeof conceptLinksFromSnap>) {
 
 // Negative slot hits are safe to share only in this snapshot. A positive hit still
 // goes through readCurrentSlotOutcome, including its manifest and purpose checks.
-export async function bankReaders(tx: ReadTransaction, ids: readonly FactId[]) {
-  const create = snapshotFactReaders(tx);
+export async function bankReaders(tx: ReadTransaction, ids: readonly FactId[], create = snapshotFactReaders(tx)) {
   const local = create('storage', () => true);
   const teach = create(purpose, () => true);
   const storage = { ...storageRead(tx), fact: local.fact as ReadContext['fact'] };
-  const active = await listSlotStates(tx, { slotTypes: [questionVerificationType], onlyEffective: true });
-  const keys = new Set(active.map(row => row.slotKey));
-  const verify = readCurrentQuestionVerification(tx);
+  const requested: string[] = [];
+  const keys = new Set<string>();
+  const verify = memoAsync(readCurrentQuestionVerification(tx)) as ReadContext['slot'];
   const teaching: ReadContext = {
     ...teachingRead(tx), fact: teach.fact as ReadContext['fact'],
     slot(ref, options) {
@@ -107,12 +109,24 @@ export async function bankReaders(tx: ReadTransaction, ids: readonly FactId[]) {
     const basis = [];
     for (const id of batch) {
       const fact = await readAvailable(() => local.fact(id, { mode: 'following' }));
-      if (fact) basis.push(...questionAsset(fact.value).basis ?? []);
+      if (!fact) continue;
+      const asset = questionAsset(fact.value);
+      basis.push(...asset.basis ?? []);
+      if (asset.response_schema && asset.assessment_contract) {
+        const current = await readAvailable(() => readQuestionState(teach, id));
+        if (current) requested.push(questionVerificationKey({ ...fact.ref, recheck: current.state.recheck }));
+      }
     }
     for (const reader of [local, teach]) {
       await reader.preloadFollowing(basis.map(ref => ref.id));
       await reader.preloadPinned(basis);
     }
+  }
+  if (requested.length) {
+    const active = await listSlotStates(tx, {
+      slotTypes: [questionVerificationType], slotKeys: requested, onlyEffective: true,
+    });
+    for (const row of active) keys.add(row.slotKey);
   }
   return { storage, teaching };
 }

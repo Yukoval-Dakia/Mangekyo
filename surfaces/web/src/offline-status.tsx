@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from './deletion-watermark';
-import { subscribeQueueChanged } from './offline/client-store';
+import { deleteGuardedValue, readGuardedValue, subscribeQueueChanged } from './offline/client-store';
+import { isUlid } from './shared/safe-values';
 import {
   discardQueued, readOutboxSummary, synchronizeQueue, type OutboxSummary, type SyncResult,
 } from './offline-queue';
 import {
-  countCommandKinds, type OutboxCategoryCounts, type OutboxReplayEvent, type PaperCaptureReceipt, type PendingCommand,
+  countCommandKinds, lastPaperReceiptKey, type OutboxCategoryCounts, type OutboxReplayEvent, type PaperCaptureReceipt, type PendingCommand,
 } from './offline/offline-outbox';
 import { handleSpaNavigation } from './today-v2/shared';
 import { materialPath } from './workspace';
@@ -248,6 +249,7 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
   const [confirmDiscard, setConfirmDiscard] = useState<number>();
   const [paperReceipts, setPaperReceipts] = useState<readonly PaperCaptureReceipt[]>([]);
   const running = useRef(false);
+  const restoredPaper = useRef(false);
   const summaryRef = useRef<OutboxSummary>(EMPTY_SUMMARY);
   const seenDiscarded = useRef(new Set<string>());
   const seenExpired = useRef(new Set<string>());
@@ -269,6 +271,15 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
     setConfirmDiscard(undefined);
     try {
       const next = await synchronizeQueue(allowLegacyPosition);
+      // 同步先向服务端核对删除水位，离线或核对失败时不恢复旧入口。
+      if (!restoredPaper.current) {
+        const last = await readGuardedValue<PaperCaptureReceipt>(lastPaperReceiptKey).catch(() => null);
+        if (!restoredPaper.current && last && isUlid(last.id) && Number.isSafeInteger(last.pageCount) &&
+          last.pageCount > 0 && last.deletionWatermark === observedDeletionWatermark()) {
+          setPaperReceipts(current => current.length ? current : [last]);
+        }
+        restoredPaper.current = true;
+      }
       if (hasSyncOutcome(next)) {
         if (!preserveLocal) {
           setDiscarded(undefined);
@@ -420,6 +431,13 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
           </a>
         );
       })}
+      {!!paperReceipts.length && (
+        <button type="button" className="text-button" onClick={() => {
+          restoredPaper.current = true;
+          setPaperReceipts([]);
+          void deleteGuardedValue(lastPaperReceiptKey).catch(() => {});
+        }}>关闭原件提示</button>
+      )}
       {!online && <a className="text-button" href="/textbooks">离线自习：打开活教材</a>}
       {count > 0 && online && (
         <button type="button" className="text-button" disabled={syncing} onClick={() => void reconcile()}>

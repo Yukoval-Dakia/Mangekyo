@@ -8,7 +8,9 @@ import {
 } from '../shared/commute-audio';
 import { isRecord, isUlid } from '../shared/safe-values';
 import { confirmsPaperSubmission, type PaperReceipt, type PaperSubmission } from '../workbook-submission';
-import { notifyQueueChanged, openClientDb, queueChanged, readGuardedValue, transactStore, withClientLock } from './client-store';
+import {
+  notifyQueueChanged, openClientDb, queueChanged, readGuardedValue, transactStore, withClientLock, writeGuardedValue,
+} from './client-store';
 import { expiredKey, finishBookmark } from './commute-bookmarks';
 import { extractEntityIds, shouldPruneForWatermark, type LifecycleTombstone } from './outbox-tombstones';
 import { confirmsEncounter, reportEncounter, type EncounterEvent, type EncounterStatus } from './encounter-receipts';
@@ -26,7 +28,10 @@ export type VocabEncounterPayload = {
   };
 };
 type EntityScope = { readonly entityId?: string; readonly entityIds?: readonly string[] };
-type CaptureIntent = { purposePreset?: 'save_only' | 'learning'; extraction?: 'local' | 'vision_llm'; examReturn?: boolean };
+type CaptureIntent = {
+  purposePreset?: 'save_only' | 'learning'; extraction?: 'local' | 'vision_llm';
+  examReturn?: boolean; examReturnedAt?: string;
+};
 type QueuedCapture = CaptureIntent & (
   | { kind: 'material'; id: string; title: string; text: string }
   | { kind: 'file'; id: string; title: string; file: File; learnerNote?: string }
@@ -92,6 +97,7 @@ export type SyncResult = {
   watermarkRemoved?: OutboxCategoryCounts;
 };
 export type PaperCaptureReceipt = { readonly id: string; readonly pageCount: number; readonly deletionWatermark: string };
+export const lastPaperReceiptKey = 'last-paper-capture';
 
 const jsonPost = (path: string, body: unknown): { path: string; init: RequestInit } => ({
   path, init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
@@ -298,7 +304,11 @@ function bodyFor(row: Exclude<OutboxRow, { kind: 'practice' }>, effectiveWaterma
     form.set('deletionWatermark', effectiveWatermark);
     form.set('extraction', row.extraction ?? 'local');
     form.set('purposePreset', row.purposePreset ?? 'save_only');
-    if (row.examReturn) form.set('intent', 'exam-return');
+    if (row.examReturn) {
+      form.set('intent', 'exam-return');
+      // 旧待发记录没有可靠的登记时间，只保留原件，不能按同步时刻开窗。
+      form.set('examReturnedAt', row.examReturnedAt ?? '');
+    }
     if ('learnerNote' in row && row.learnerNote) form.set('learnerNote', row.learnerNote);
     if (row.kind === 'paper-capture') {
       if (row.title) form.set('title', row.title);
@@ -533,6 +543,8 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
             reason: '还不能确认试卷是否已保存，照片仍保留在本机。',
           });
         }
+        // 仅留最近一份已核对的回执入口。设备无法记住入口时，已同步的照片仍应出队。
+        await writeGuardedValue(lastPaperReceiptKey, capture, effectiveWatermark).catch(() => {});
         await removeQueued(row.position, capture);
         result.paperCaptures = (result.paperCaptures ?? 0) + 1;
       } else if (row.kind === 'commute-bookmark') {

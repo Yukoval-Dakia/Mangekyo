@@ -1,6 +1,6 @@
 import { expect } from 'vitest';
 import {
-  factId, listLiveFactRows, readSlotDerivations, type DbTransaction, type FactId, type Json, type Revision, type Tick,
+  factId, listLiveFactRows, readSlotDerivations, type Tick,
 } from '@mangekyo/kernel/host-api';
 import type { NormalizedEmbedding } from '@mangekyo/executor-memory-engine/vector-geometry';
 import {
@@ -10,7 +10,7 @@ import { helpExposure, helpExposureType } from '@mangekyo/module-activity/views/
 import { interactiveCheck, interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
 import { materialType, textMaterial } from '@mangekyo/module-activity/views/library-values';
 import {
-  workbookAttempt, workbookAttemptType, workbookGradingVersion, workbookPaper, workbookPaperType, type WorkbookPaper,
+  workbookAttempt, workbookAttemptType, workbookGradingVersion, workbookPaper, workbookPaperType,
 } from '@mangekyo/module-activity/views/workbook-values';
 import { carePauseScope } from '@mangekyo/module-companion/views/care-pause';
 import {
@@ -28,49 +28,48 @@ import {
   verifyFacultyMlBriefingFreshness,
 } from '../ml-briefing.ts';
 import {
-  BG_GRANT as GRANT, publishSettledSlot, STORE_GRANT as STORAGE, withResearchPython,
+  BG_GRANT as GRANT, publishWitnessSlot, STORE_GRANT as STORAGE, withResearchPython,
 } from './fixtures/research-pg.ts';
 
 const AS_OF = '2026-10-29T00:00:00.000Z';
 const AS_OF_MS = Date.parse(AS_OF);
+const savedAt = '2026-10-01T00:00:00.000Z';
 const concept = (title: string, extra: Record<string, unknown> = {}) =>
   parseAsset({ kind: 'concept', title, blocks: [], aliases: [], merged_into: null, ...extra });
-const page = (title: string, updatedAt = '2026-10-01T00:00:00.000Z', blocks: unknown[] = []) =>
+const page = (title: string, updatedAt = savedAt, blocks: unknown[] = []) =>
   parseTextbookPage({ title, updatedAt, blocks });
 const makeEdge = (
   kind: 'prereq_of' | 'maps_to_chapter' | 'supports' | 'contradicts',
   fromKind: 'concept' | 'source', fromId: string, toKind: 'concept' | 'chapter', toId: string,
 ) => parseKnowledgeEdge(knowledgeEdge(kind, fromKind, fromId, toKind, toId));
-const makePaper = (
-  title: string, savedAt: string, questions: readonly { id: string; conceptIds: readonly string[] }[],
-) => workbookPaper({
+const paperRow = (paperId: string, title: string, concepts: Record<string, string>) => [
+  paperId, workbookPaperType, workbookPaper({
     title, materialId: null, savedAt,
-    questions: questions.map(q => ({
-      id: q.id, kind: 'numeric', prompt: `prompt-${q.id}`, answer: 1, tolerance: 0,
-      unit: null, explanation: null, conceptIds: q.conceptIds,
+    questions: Object.entries(concepts).map(([id, conceptId]) => ({
+      id, kind: 'numeric', prompt: `prompt-${id}`, answer: 1, tolerance: 0,
+      unit: null, explanation: null, conceptIds: [conceptId],
     })),
-  });
-const makeAttempt = (
-  paperId: string, paper: WorkbookPaper, requestId: string, submittedAt: string,
-  results: readonly { id: string; result: 'correct' | 'incorrect'; durationMs?: number }[],
-) => {
-  const byId = new Map(results.map(r => [r.id, r]));
+  }), GRANT,
+] as const;
+function attemptRow(
+  id: string, [paperId, , paper, purpose]: ReturnType<typeof paperRow>, requestId: string, submittedAt: string,
+  result: 'correct' | 'incorrect' = 'incorrect', effectiveDurationMs = 10_000,
+): StudioFactSeed {
+  const answer = result === 'correct' ? 1 : 0;
   const items = paper.questions.map(q => ({
-    questionId: q.id, effectiveDurationMs: byId.get(q.id)?.durationMs ?? 10_000,
-    skipped: false as const, returned: false as const,
+    questionId: q.id, effectiveDurationMs, skipped: false, returned: false,
   }));
-  const val = (qid: string) => (byId.get(qid)?.result === 'correct' ? 1 : 0);
-  return workbookAttempt({
+  return [id, workbookAttemptType, workbookAttempt({
     paperId, paperRev: 1, requestId, submittedAt, gradingVersion: workbookGradingVersion, paper,
-    effectiveDurationMs: items.reduce((acc, it) => acc + it.effectiveDurationMs, 0),
-    answers: Object.fromEntries(paper.questions.map(q => [q.id, val(q.id)])),
+    effectiveDurationMs: items.length * effectiveDurationMs,
+    answers: Object.fromEntries(paper.questions.map(q => [q.id, answer])),
     feedback: paper.questions.map(q => ({
-      questionId: q.id, result: byId.get(q.id)!.result, answer: val(q.id),
+      questionId: q.id, result, answer,
       expected: { kind: 'numeric', value: 1, tolerance: 0, unit: null }, explanation: null,
     })),
     pacing: { version: 1, items },
-  });
-};
+  }), purpose];
+}
 
 studioPgTest('MAN-680 cold-start, S3 predicates, and S4 TS schema validation',
   db => withResearchPython(async python => {
@@ -165,8 +164,8 @@ studioPgTest('MAN-680 cold-start, S3 predicates, and S4 TS schema validation',
 
 studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncation, as_of & carePause',
   db => withResearchPython(async python => {
-  const host = studioHost(db);
-  const id = (key: string) => stableId('man680-pg', key);
+    const host = studioHost(db);
+    const id = (key: string) => stableId('man680-pg', key);
     const [
       cS1, cS2a, cS2b, cLinkA, cLinkB, cDup1, cDup2, chPhys, chMath,
       paperS1A, paperS1I, paperS2, paperHeld, hintAsset, helpDisp, helpFu, attS1First, studyTurnId, icS1,
@@ -194,38 +193,21 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
     const vecIrrel: NormalizedEmbedding = { model: 'stem-4', vector: [0.0, 0.0, 0.05, 0.998] };
     const vecFragB: NormalizedEmbedding = { model: 'stem-4', vector: [0.96, 0.25, 0.0, 0.0] };
     const bgConcepts = Array.from({ length: 6 }, (_, i) => id(`c-bg-${i}`));
-    const paperBgIds = bgConcepts.map((_, i) => id(`paper-bg-${i}`));
-
-    const d0 = '2026-10-01T00:00:00.000Z';
-    const pS1AData = makePaper('S1 Assisted', d0, [{ id: 'q1', conceptIds: [cS1] }]);
-    const pS1IData = makePaper('S1 Indep', d0, [{ id: 'q1', conceptIds: [cS1] }]);
-    const pS2Data = makePaper('S2 Coerr', d0, [
-      { id: 'qa', conceptIds: [cS2a] }, { id: 'qb', conceptIds: [cS2b] },
-      { id: 'ql1', conceptIds: [cLinkA] }, { id: 'ql2', conceptIds: [cLinkB] },
-    ]);
-    const pHeldData = makePaper('Held Paper', d0, [{ id: 'qh', conceptIds: [cS1] }]);
-    const pTransData = makePaper('Trans Paper', d0, [{ id: 'qt', conceptIds: [cTransChild] }]);
-    const pMergedData = makePaper('Merged Paper', d0, [{ id: 'qm', conceptIds: [cMerged] }]);
-    const bgPapers = bgConcepts.map((cid, i) => makePaper(`BG-${i}`, d0, [{ id: 'qg', conceptIds: [cid] }]));
+    const assistedPaper = paperRow(paperS1A, 'S1 Assisted', { q1: cS1 });
+    const independentPaper = paperRow(paperS1I, 'S1 Indep', { q1: cS1 });
+    const coerrorPaper = paperRow(paperS2, 'S2 Coerr', { qa: cS2a, qb: cS2b, ql1: cLinkA, ql2: cLinkB });
+    const heldPaper = paperRow(paperHeld, 'Held Paper', { qh: cS1 });
+    const transitivePaper = paperRow(paperTrans, 'Trans Paper', { qt: cTransChild });
+    const mergedPaper = paperRow(paperMerged, 'Merged Paper', { qm: cMerged });
+    const bgPapers = bgConcepts.map((qg, i) => paperRow(id(`paper-bg-${i}`), `BG-${i}`, { qg }));
 
     const embeddings = new Map<string, NormalizedEmbedding>([
       [pOldRel, vecA], [pNewIrrel, vecIrrel], [pLinked, vecA], [pFuture, vecA], [fragA, vecA], [fragB, vecFragB],
       [pageStorage, vecA], [fRevoked, vecA], [fErased, vecA], [fCuriosity, vecA], [fTurnOnly, vecA],
     ]);
 
-    const publishCog = (tx: DbTransaction, tick: Tick, idKey: string, key: string, purpose: string,
-      inputId: string, beliefs: Json[]) => publishSettledSlot(tx, tick, {
-      idSeed: ['man680-pg', idKey], slotType: 'learner.cognition', key, deriver: 'learner/cognition@6.1', purpose,
-      inputs: [
-        { kind: 'fact', id: inputId as FactId, rev: 1 as Revision, accessEpoch: '0' as Tick, mode: 'following' },
-      ],
-      value: { beliefs_v2: beliefs },
-    });
-
     const rows: StudioFactSeed[] = [
-      [paperS1A, workbookPaperType, pS1AData, GRANT], [paperS1I, workbookPaperType, pS1IData, GRANT],
-      [paperS2, workbookPaperType, pS2Data, GRANT], [paperHeld, workbookPaperType, pHeldData, GRANT],
-      [paperTrans, workbookPaperType, pTransData, GRANT], [paperMerged, workbookPaperType, pMergedData, GRANT],
+      assistedPaper, independentPaper, coerrorPaper, heldPaper, transitivePaper, mergedPaper,
       [hintAsset, assetType, parseAsset({ kind: 'textbook', title: 'Worked Example Hint', blocks: [] }), GRANT],
       [chPhys, textbookPageType, page('Ch Phys'), GRANT], [chMath, textbookPageType, page('Ch Math'), GRANT],
       [cS1, assetType, concept('S1', { embedding: vecA }), GRANT],
@@ -238,7 +220,7 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
       [id('edge-ab'), knowledgeEdgeType, makeEdge('prereq_of', 'concept', cLinkA, 'concept', cLinkB), GRANT],
       [id('edge-ch-p'), knowledgeEdgeType, makeEdge('maps_to_chapter', 'concept', cS2a, 'chapter', chPhys), GRANT],
       [id('edge-ch-m'), knowledgeEdgeType, makeEdge('maps_to_chapter', 'concept', cS2b, 'chapter', chMath), GRANT],
-      [pOldRel, textbookPageType, page('OldRel', d0, [
+      [pOldRel, textbookPageType, page('OldRel', savedAt, [
         { id: 'b-mkx', parentId: null, body: { kind: 'mkx', source: '<Card>移项守恒</Card>', fallback: '说明' } },
         {
           id: 'b-rel', parentId: null,
@@ -265,10 +247,8 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
       ...Array.from({ length: 10 }, (_, i): StudioFactSeed => {
         const assisted = i < 6;
         const ts = `2026-10-${String(18 + i).padStart(2, '0')}T10:00:00.000Z`;
-        return [id(`att-s1-${i}`), workbookAttemptType, makeAttempt(
-          assisted ? paperS1A : paperS1I, assisted ? pS1AData : pS1IData, `req-s1-attempt-${i}`, ts,
-          [{ id: 'q1', result: assisted ? 'correct' : 'incorrect', durationMs: assisted ? 10_000 : 75_000 }],
-        ), GRANT];
+        return attemptRow(id(`att-s1-${i}`), assisted ? assistedPaper : independentPaper, `req-s1-attempt-${i}`, ts,
+          assisted ? 'correct' : 'incorrect', assisted ? 10_000 : 75_000);
       }),
       [helpFu, helpExposureType, helpExposure({
         kind: 'follow-up', display: { id: helpDisp, rev: 1 },
@@ -287,26 +267,15 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
         response: { answers: [{ slotId: 'a', path: '', value: { kind: 'text', value: '0' } }] },
         evidenceTier: 'independent_witnessed', outcome: 'incorrect', occurredAt: '2026-10-24T12:00:00.000Z',
       }), GRANT],
-      [attFuture, workbookAttemptType, makeAttempt(
-        paperS1I, pS1IData, 'req-future-attempt', '2026-10-30T10:00:00.000Z',
-        [{ id: 'q1', result: 'incorrect', durationMs: 90_000 }],
-      ), GRANT],
+      attemptRow(attFuture, independentPaper, 'req-future-attempt', '2026-10-30T10:00:00.000Z', 'incorrect', 90_000),
       ...bgConcepts.flatMap((cid, i): StudioFactSeed[] => [
-        [cid, assetType, concept(`BG-${i}`), GRANT],
-        [paperBgIds[i]!, workbookPaperType, bgPapers[i]!, GRANT],
+        [cid, assetType, concept(`BG-${i}`), GRANT], bgPapers[i]!,
       ]),
-      ...Array.from({ length: 24 }, (_, b): StudioFactSeed => {
-        const ts = `2026-10-${String(1 + (b % 25)).padStart(2, '0')}T12:${String(b).padStart(2, '0')}:00.000Z`;
-        if (b < 6) {
-          return [id(`att-s2-${b}`), workbookAttemptType, makeAttempt(
-            paperS2, pS2Data, `req-s2-coerr-${b}`, ts,
-            (['qa', 'qb', 'ql1', 'ql2'] as const).map(q => ({ id: q, result: 'incorrect' })),
-          ), GRANT];
-        }
-        const i = b % bgConcepts.length;
-        return [id(`att-s2-${b}`), workbookAttemptType, makeAttempt(
-          paperBgIds[i]!, bgPapers[i]!, `req-s2-bg-run-${b}`, ts, [{ id: 'qg', result: 'incorrect' }],
-        ), GRANT];
+      ...Array.from({ length: 24 }, (_, b) => {
+        const ts = `2026-10-${String(1 + b).padStart(2, '0')}T12:${String(b).padStart(2, '0')}:00.000Z`;
+        const paper = b < 6 ? coerrorPaper : bgPapers[b % bgPapers.length]!;
+        const requestId = b < 6 ? `req-s2-coerr-${b}` : `req-s2-bg-run-${b}`;
+        return attemptRow(id(`att-s2-${b}`), paper, requestId, ts);
       }),
       [fStorage, assetType, concept('SS', { embedding: vecA }), STORAGE],
       ...([
@@ -320,13 +289,9 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
       [pageStorage, textbookPageType, page('PS', '2026-10-28T23:00:00.000Z'), STORAGE],
       [fHold, assetType, concept('SH', { embedding: vecA }), GRANT],
       holdSeed(id('hold-c'), fHold), holdSeed(id('hold-p'), paperHeld),
-      ...([
-        [attTrans, paperTrans, pTransData, 'req-trans-attempt', '2026-10-28T07:00:00.000Z', 'qt'],
-        [attMerged, paperMerged, pMergedData, 'req-merged-attempt', '2026-10-28T07:30:00.000Z', 'qm'],
-        [attViaHeldPaper, paperHeld, pHeldData, 'req-held-paper-att', '2026-10-28T08:00:00.000Z', 'qh'],
-      ] as const).map(([aid, pid, pdata, req, ts, qid]): StudioFactSeed => [
-        aid, workbookAttemptType, makeAttempt(pid, pdata, req, ts, [{ id: qid, result: 'incorrect' }]), GRANT,
-      ]),
+      attemptRow(attTrans, transitivePaper, 'req-trans-attempt', '2026-10-28T07:00:00.000Z'),
+      attemptRow(attMerged, mergedPaper, 'req-merged-attempt', '2026-10-28T07:30:00.000Z'),
+      attemptRow(attViaHeldPaper, heldPaper, 'req-held-paper-att', '2026-10-28T08:00:00.000Z'),
       [fRevoked, textbookPageType, page('Rev', '2026-10-28T09:00:00.000Z'), GRANT],
       [fErased, textbookPageType, page('Era', '2026-10-28T09:30:00.000Z'), GRANT],
       [fCuriosity, textbookPageType, page('Cur', '2026-10-28T11:00:00.000Z'), [...GRANT, 'curiosity']],
@@ -337,10 +302,16 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
       const beliefs = [cS2a, cS2b, cLinkA, cLinkB, ...bgConcepts].map(kc_id => ({
         kc_id, state: 'observed', probability: 0.9,
       }));
-      await publishCog(tx, tick, 'deriv-cog', 'global', 'background-research', paperS2, beliefs);
-      await publishCog(tx, tick, 'deriv-storage', 'storage-only', 'storage', fStorage, [
-        { kc_id: fStorage, state: 'observed', probability: 0.99 },
-      ]);
+      const privateBeliefs = [{ kc_id: fStorage, state: 'observed', probability: 0.99 }];
+      for (const [name, key, purpose, witness, beliefs_v2] of [
+        ['deriv-cog', 'global', 'background-research', paperS2, beliefs],
+        ['deriv-storage', 'storage-only', 'storage', fStorage, privateBeliefs],
+      ] as const) {
+        await publishWitnessSlot(tx, tick, [factId(witness)], {
+          idSeed: ['man680-pg', name], slotType: 'learner.cognition', key, deriver: 'learner/cognition@6.1',
+          purpose, value: { beliefs_v2 },
+        });
+      }
     });
     await mutateFactAccess(db, fRevoked, { purpose: STORAGE });
     await eraseStudioFact(db, factId(fErased), id('erase-req'), { hasObject: false });
@@ -353,9 +324,9 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
       host.snapshot(tx => verifyFacultyMlBriefingFreshness(tx, b));
     const before = await snapshotState();
 
-    const briefing = await buildFacultyMlBriefing(db, {
-      python, asOf: AS_OF, embeddings, config: { top_k_orphans: 3 },
-    });
+    const build = (extra: Partial<Parameters<typeof buildFacultyMlBriefing>[1]> = {}) =>
+      buildFacultyMlBriefing(db, { python, asOf: AS_OF, embeddings, ...extra });
+    const briefing = await build({ config: { top_k_orphans: 3 } });
     expect(await snapshotState()).toEqual(before);
     expect(briefing.meta.truncated).toBe(false);
     expectNoLeaks(briefing, [
@@ -389,7 +360,7 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
       m => pairKey(m.left_id, m.right_id) === pairKey(cDup1, cDup2),
     )).toBe(true);
 
-    const edgeTrunc = await buildFacultyMlBriefing(db, { python, asOf: AS_OF, embeddings, maxEdges: 1 });
+    const edgeTrunc = await build({ maxEdges: 1 });
     expect(edgeTrunc.meta.truncated).toBe(true);
     expect(edgeTrunc.sensorium.s2_coerror)
       .toMatchObject({ status: 'insufficient_data', truncated: true, clusters: [] });
@@ -435,17 +406,16 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
 
     await mutateFactAccess(db, pOldRel, { purpose: STORAGE });
     expect(await freshness(briefing)).toMatchObject({ valid: false });
-    const afterRevoke = await buildFacultyMlBriefing(db, { python, asOf: AS_OF, embeddings });
+    const afterRevoke = await build();
     expect(JSON.stringify(afterRevoke)).not.toContain(pOldRel);
 
     await seedStudioFacts(db, [holdSeed(id('hold-cs1'), cS1)]);
     expect(await freshness(afterRevoke)).toMatchObject({ valid: false, reason: 'memory_hold_added' });
-    const afterHold = await buildFacultyMlBriefing(db, { python, asOf: AS_OF, embeddings });
+    const afterHold = await build();
     expectNoLeaks(afterHold, [cS1]);
 
     let midFlightTriggered = false;
-    const recomputed = await buildFacultyMlBriefing(db, {
-      python, asOf: AS_OF, embeddings,
+    const recomputed = await build({
       async beforeVerify() {
         midFlightTriggered = true;
         await mutateFactAccess(db, cDup1, { purpose: STORAGE });
@@ -459,12 +429,10 @@ studioPgTest('MAN-680 real-schema PG18.4 isolation, transitive closure, truncati
       { active: true, scope: carePauseScope, expiresAt: '2026-10-30T00:00:00.000Z' }, STORAGE,
     ]]);
     expect(await freshness(recomputed)).toMatchObject({ valid: false, reason: 'care_pause_active' });
-    const paused = await buildFacultyMlBriefing(db, { python, asOf: AS_OF, embeddings });
+    const paused = await build();
     expect([paused.meta.carePaused, paused.authorization.witnessRefs, paused.sensorium.event_count,
       paused.sensorium.s1_changepoint.reason]).toEqual([true, [], 0, 'care_pause_active']);
-    const afterPauseExpiry = await buildFacultyMlBriefing(db, {
-      python, asOf: '2026-10-31T00:00:00.000Z', embeddings,
-    });
+    const afterPauseExpiry = await build({ asOf: '2026-10-31T00:00:00.000Z' });
     expect(afterPauseExpiry.meta.carePaused).toBeUndefined();
     expect(afterPauseExpiry.sensorium.event_count).toBeGreaterThan(0);
-}));
+  }));

@@ -4,7 +4,7 @@ import { subscribeDeletionWatermark, synchronizeDeletion } from '../deletion-wat
 import { pendingErasures, readErasure } from '../erasure';
 import { Icon } from '../icons';
 import { errorStageLabel } from '../learning-labels.ts';
-import { CalmGardeningPanel } from '../materials-v2/CalmGardeningPanel';
+import { CalmGardeningPanel, type GardeningStatus } from '../materials-v2/CalmGardeningPanel';
 import { MathLabel } from '../math-text';
 import { CarePauseContext } from '../shell/care-pause';
 import { handleInternalLinkClick } from '../shared/safe-navigation';
@@ -45,22 +45,26 @@ function removeMemoryFromState(prev: MemoryOverviewState, id: string): MemoryOve
   };
 }
 
-function GardeningHealthBar({ health, onOpenLog }: { health: GardeningHealth | undefined; onOpenLog: () => void }) {
+export function GardeningHealthBar({ health, onOpenLog, onChanged, refreshKey }: {
+  health: GardeningHealth | undefined; onOpenLog: () => void; onChanged: () => void; refreshKey: number;
+}) {
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [status, setStatus] = useState<GardeningStatus>('loading');
   if (!health) return null;
   const usage = health.utilization;
-  const summary = health.pendingConflicts > 0
-    ? `有 ${health.pendingConflicts} 处整理建议等你确认 · ${health.hotCount} 条常用要点`
-    : health.weeklyCount > 0
-      ? `知识库已自动整理 ${health.weeklyCount} 处重复与过期记录 · ${health.hotCount} 条常用要点`
-      : `知识库状态清爽 · ${health.hotCount} 条常用要点 · 本周无需额外整理`;
+  const count = typeof status === 'number' ? status : 0;
+  const summary = status === 'loading' ? '正在读取整理建议…'
+    : status === 'failed' ? '整理建议数量暂时无法核对'
+    : count > 0 ? `有 ${count} 处整理建议等你确认 · ${health.hotCount} 条常用要点`
+    : health.weeklyCount > 0 ? `本周已自动整理 ${health.weeklyCount} 处 · ${health.hotCount} 条常用要点`
+    : `暂无待确认建议 · ${health.hotCount} 条常用要点`;
   return (
-    <div className="mn-health-wrap">
-      <div className={`mn-health-bar${health.pendingConflicts > 0 ? ' is-attention' : ''}`} role="status">
+    <div className="mn-health-wrap" hidden={status === 'silent'}>
+      <div className={`mn-health-bar${count > 0 ? ' is-attention' : ''}`} role="status">
         <span className="mn-health-summary">{summary}</span>
         <span className="mn-health-actions">
           <Button variant="text" size="sm" aria-expanded={showSuggestions} onClick={() => setShowSuggestions(v => !v)}>
-            {showSuggestions ? '收起整理建议' : health.pendingConflicts > 0 ? `查看 ${health.pendingConflicts} 处整理建议` : '知识库整理建议'}
+            {showSuggestions ? '收起整理建议' : count > 0 ? `查看 ${count} 处整理建议` : '知识库整理建议'}
           </Button>
           {health.recent.length > 0 && <Button variant="text" size="sm" onClick={onOpenLog}>查看整理记录 ›</Button>}
         </span>
@@ -75,7 +79,7 @@ function GardeningHealthBar({ health, onOpenLog }: { health: GardeningHealth | u
           )}
         </p>
       )}
-      {showSuggestions && <CalmGardeningPanel />}
+      <CalmGardeningPanel open={showSuggestions} onStatus={setStatus} refreshKey={refreshKey} onChanged={onChanged} />
     </div>
   );
 }
@@ -149,13 +153,15 @@ function StatusDrawer(p: {
             <dd>
               {p.undoNotice && (
                 <Banner tone={p.undoNotice.ok ? 'sage' : 'danger'}>
-                  {p.undoNotice.ok ? `已撤销「${p.undoNotice.title}」。` : `「${p.undoNotice.title}」未能撤销，请刷新后查看。`}
+                  {p.undoNotice.ok ? '已撤销这次自动整理。' : '未能确认撤销结果，请刷新后查看。'}
                 </Banner>
               )}
               <ul>
                 {p.gardening.recent.map(item => (
                   <li key={item.actionId}>
-                    <span>{item.title}{item.undone ? '（已撤销）' : ''}</span>
+                    <span style={{ minWidth: 0, overflowWrap: 'anywhere', overflowX: 'auto' }}>
+                      <MathLabel text={item.title} />{item.undone ? '（已撤销）' : ''}
+                    </span>
                     {item.canUndo && <Button variant="text" size="sm" onClick={() => void p.onUndoGardening(item)}>撤销</Button>}
                   </li>
                 ))}
@@ -222,29 +228,21 @@ function CalibrationScorecardCard({
 function QuietMasteryMirrorCard({
   mirror, onNavigate,
 }: { mirror: QuietMasteryMirrorView | undefined; onNavigate?: ((href: string) => void) | undefined }) {
-  if (!mirror) return null;
-  if (mirror.status !== 'ready') {
-    const note = mirror.status === 'cooldown'
-      ? `大约 ${mirror.remainingDays} 天后，再来看看前后两次的作答对比。`
-      : '隔两周再独立做一次，这里就有机会看到你从卡住到学会的过程。';
-    return (
-      <SurfaceCard as="section" className="mn-mirror-card" aria-labelledby="mn-mirror-title">
-        <h2 id="mn-mirror-title">我的进步</h2>
-        <p className="mn-muted">{note}</p>
-      </SurfaceCard>
-    );
-  }
+  if (mirror?.status !== 'ready') return null;
   const { card } = mirror;
   const sides = [
-    ['past', '', `当时卡壳 · ${card.past.occurredAt.slice(0, 10)}`, card.past.stuckExcerpt, card.past.href, '回看原题'],
-    ['now', ' is-now', `如今独立走通 · ${card.present.occurredAt.slice(0, 10)}`,
+    ['past', '', `当时卡壳 · ${new Date(card.past.occurredAt).toLocaleDateString('zh-CN')}`,
+      card.past.stuckExcerpt, card.past.href, '回看原题'],
+    ['now', ' is-now', `独立答对 · ${new Date(card.present.occurredAt).toLocaleDateString('zh-CN')}`,
       card.present.independentStepExcerpt, card.present.href, '查看本次作答'],
   ] as const;
   return (
     <SurfaceCard as="section" className="mn-mirror-card" aria-labelledby="mn-mirror-title">
       <div className="mn-section-head">
         <h2 id="mn-mirror-title">我的进步 · {card.conceptTitle}</h2>
-        <span className="mn-muted">{card.past.weeksAgoLabel}</span>
+        <span className="mn-muted">
+          {card.comparison === 'same_question' ? '同题重做' : card.comparison === 'different_questions' ? '同概念换题' : '同概念对照'}
+        </span>
       </div>
       <div className="mn-mirror-pair">
         {sides.map(([key, cls, tag, text, rawHref, cta]) => {
@@ -439,7 +437,8 @@ export function MemoryOverviewPanel({
   }, [changed]);
 
   const hypothesisActions = useMemo(() => new Map((network?.manageActions ?? []).map(item => [item.id, item.actions])), [network]);
-  const gardening = state.status === 'ready' ? state.data.gardening : undefined;
+  const gardening = state.status === 'ready' && !liveCarePause && !state.data.carePaused &&
+    !state.data.calmShieldActive && !state.data.examDecay?.calmShieldActive ? state.data.gardening : undefined;
   const recentCount = network ? network.recentActivity.corrections + network.recentActivity.forgotten : 0;
   const hasActivity = Boolean(network && (recentCount > 0 || gardening?.recent.length));
   const erasures = useMemo(() => pendingErasures().map(id => ({ id, blocked: readErasure(id)?.receipt?.blocked === true })), [reloadKey]);
@@ -459,8 +458,12 @@ export function MemoryOverviewPanel({
       for (const item of thread.misconceptions) map.set(item.id, node);
       for (const attempt of thread.attempts) {
         if (!attempt.href) continue;
-        const id = new URL(attempt.href, origin).searchParams.get('attempt');
-        if (id) map.set(id, { href: memoryReturnHref(attempt.href), label: '原题作答' });
+        const url = new URL(attempt.href, origin);
+        const id = url.searchParams.get('attempt');
+        if (!id) continue;
+        // 仅提交级的证据没有指定题位。逐题链接由脉络的作答明细保留。
+        url.searchParams.delete('item');
+        map.set(id, { href: memoryReturnHref(url.pathname + url.search), label: '原卷作答' });
       }
     }
     return map;
@@ -517,7 +520,7 @@ export function MemoryOverviewPanel({
 
       {state.status === 'ready' && network && (
         <>
-          <GardeningHealthBar health={gardening} onOpenLog={() => setDrawerOpen(true)} />
+          <GardeningHealthBar health={gardening} onOpenLog={() => setDrawerOpen(true)} onChanged={changed} refreshKey={reloadKey} />
           <KeypointsPreviewCard
             keypoints={network.keypoints} refreshKey={reloadKey} expanded={previewExpanded} onExpand={() => setPreviewExpanded(v => !v)}
             heldIds={heldIds} sourceLinks={sourceLinks} {...sharedHandlers}

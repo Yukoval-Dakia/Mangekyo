@@ -6,6 +6,8 @@ import {
   type FactId, type FactSnapshot, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { parseRefusalClaim } from '@mangekyo/module-companion/views/claim';
+import { studioProjectType, type StudioProject } from '@mangekyo/module-content/views/critique-project';
+import { isProcessTracePurposeAllowed } from '@mangekyo/module-activity/views/process-trace-asset';
 import { surfaceRefusals } from '@mangekyo/module-companion/views/surface-activity';
 import { openMountedWorkbookItems, readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
 import { planningAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
@@ -23,6 +25,7 @@ import { workbookStudyReaders } from '@mangekyo/module-activity/views/workbook-s
 import { readFrozenWorkbookRecord } from '@mangekyo/module-activity/views/workbook-bank';
 import { workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
 import { captureSourceType, sourceEnvelope } from '@mangekyo/module-capture/views/source';
+import { defaultPaperRunId, paperRun, paperRunType } from '@mangekyo/module-capture/views/paper';
 import { intakeDocument, intakeFactType, type IntakeDocument } from '@mangekyo/module-capture/views/intake-document';
 import { projectFirstCut, sourceGapCutInputForMaterial } from '@mangekyo/module-content/views/source-gap-cut';
 import cognitiveRebuttalFact from '@mangekyo/module-learner/facts/cognitive-rebuttal';
@@ -59,7 +62,7 @@ import { projectVocabDeckPractice } from '@mangekyo/module-plan/views/vocab-deck
 import { projectVocabRehearsal } from '@mangekyo/module-plan/views/vocab-rehearsal';
 import type { todaySettings } from '../core/activity-requests.ts';
 import { readCarePauseStatus } from '../core/care-pause.ts';
-import { readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts';
+import { readSavedWorkbookAssessment, readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import type { openStudioEndpointHost } from '../core/endpoint-kit.ts';
 import { intakeIdFor, purpose } from '../core/identity.ts';
 import { listMemoryHolds } from './memory-holds.ts';
@@ -76,17 +79,32 @@ const candidateFactTypes = [
 ];
 const todayFactTypes = [planRuleType, ...candidateFactTypes, captureSourceType];
 const isTeaching = (fact: FactSnapshot) => allowsPurpose(fact.purpose, purpose);
-function collectExamReturn(receipts: PostExamReturnReceipt[], fact: FactSnapshot | undefined, teachingAuthorized: boolean) {
+async function collectExamReturn(
+  read: GatherContext['read'], receipts: PostExamReturnReceipt[], fact: FactSnapshot | undefined,
+  teachingAuthorized: boolean, event?: string | null,
+) {
   if (!fact) return;
   const materialId = fact.ref.id;
   const captured = fact.type === captureSourceType;
   const src = captured ? tryOr(() => sourceEnvelope(fact.value)) : undefined;
   if (captured && (src?.kind !== 'paper-return' || src.originals.length !== 1 || src.originals[0]?.blobRef !== materialId)) return;
-  const returnedAt = src ? src.recordedAt ?? src.occurredAt : textMaterial(fact.value).savedAt;
+  const returnedAt = src ? src.recordedAt ?? src.occurredAt : event === undefined ? textMaterial(fact.value).savedAt : event;
   if (!returnedAt) return;
+  let batch;
+  if (src?.paperReturn) {
+    const { issuanceId, retryId, page } = src.paperReturn;
+    const runId = retryId ?? await defaultPaperRunId(issuanceId);
+    const saved = await readable(() => read.fact(runId, { mode: 'following' }));
+    const run = saved?.type === paperRunType && tryOr(() => paperRun(saved.value));
+    if (!run || run.issuanceId !== issuanceId) return;
+    const entry = run.pages.find(p => p.number === page);
+    if (!entry || entry.hash !== src.originals[0]?.sha256 || entry.original !== 0 ||
+      entry.source.id !== materialId || entry.source.rev > fact.ref.rev) return;
+    batch = { runId, page };
+  }
   const id = encodeURIComponent(materialId);
   receipts.push({
-    materialId, returnedAt, teachingAuthorized,
+    materialId, returnedAt, teachingAuthorized, ...batch,
     originalHref: captured ? `/api/materials/${id}/original` : `/materials/saved/${id}`,
   });
 }
@@ -340,7 +358,7 @@ export function openPlanningDay(
   async function indexFacts(read: GatherContext['read']) {
     // 只读快照里的用途是事实与当前修订的交集，封存原件仍可由本人打开。
     const canAnalyze = (id: string) => !held.has(id) && teachingConcept(flowSnap, id);
-    const examReturns: FactId[] = [];
+    const examReturns = new Map<FactId, string | null | undefined>();
     const seenStudyRecords = new Set<string>();
     const types = offline ? candidateFactTypes : todayFactTypes;
     for await (const fact of readFactCollection(tx, read, types, { pinTypes: [workbookPaperType] })) {
@@ -399,11 +417,13 @@ export function openPlanningDay(
           const { materialId, examReturn } = fact.value as Pick<IntakeDocument, 'materialId' | 'examReturn'>;
           // 首份交入没有教学授权时，不得改取同材料的后续交入。
           if (!firstIntake.has(materialId)) firstIntake.set(materialId, canAnalyze(id) ? intakeDocument(fact.value) : null);
-          if (!offline && examReturn === true && id === intakeIdFor(materialId)) examReturns.push(materialId);
+          if (!offline && examReturn === true && id === intakeIdFor(materialId)) {
+            examReturns.set(materialId, (fact.value as IntakeDocument).examReturnedAt);
+          }
           break;
         }
         case captureSourceType: {
-          collectExamReturn(returnReceipts, fact, canAnalyze(id));
+          await collectExamReturn(read, returnReceipts, fact, canAnalyze(id));
           const source = tryOr(() => sourceEnvelope(fact.value));
           const capturedAt = source?.recordedAt ?? source?.occurredAt;
           if (source?.kind === 'paper-return' && capturedAt) {
@@ -421,16 +441,28 @@ export function openPlanningDay(
     for await (const fact of readFactCollection(tx, host.read(tx, purpose), [studyRecordType])) {
       if (!seenStudyRecords.has(fact.ref.id) && !isCuriosityIsolated(fact)) recordCompletion(fact);
     }
-    if (!offline) for await (const fact of readFactCollection(tx, host.read(tx, purpose), [vocabEncounter.type])) {
+    let latestDraftAt: string | undefined;
+    let latestVocabDay: string | undefined;
+    if (!offline) for await (const fact of readFactCollection(tx, host.read(tx, purpose), [vocabEncounter.type, studioProjectType])) {
       if (isCuriosityIsolated(fact) || held.has(fact.ref.id)) continue;
+      if (fact.type === studioProjectType) {
+        if (paused || !isProcessTracePurposeAllowed(fact.purpose)) continue;
+        // A critique, a grant change and a replay do not change the draft's submission timestamp.
+        const draft = (fact.value as StudioProject).drafts?.at(-1)?.createdAt;
+        if (draft && Date.parse(draft) <= Date.parse(restSettings.now) && draft > (latestDraftAt ?? '')) latestDraftAt = draft;
+        continue;
+      }
       const card = tryOr(() => vocabEncounter.schema.parse(fact.value));
-      if (!card?.dripId || (card.conceptId && held.has(card.conceptId))) continue;
+      if (!card || (card.conceptId && held.has(card.conceptId)) || (card.deckId && held.has(card.deckId))) continue;
       const { conceptId, signal } = card;
       const at = tryOr(() => new Date(card.createdAt).toISOString());
       if (!at) continue;
+      // createdAt is the receipt time. An offline answer belongs to its original study day.
+      if (signal.outcome !== 'revealed' && card.day <= day && card.day <= dayOf(at) && card.day > (latestVocabDay ?? ''))
+        latestVocabDay = card.day;
+      if (!card.dripId) continue;
       const outcome = signal.outcome !== 'correct' ? 'incorrect' : signal.hintUsed ? 'partial' : 'correct';
       microcards.push({ ...card, createdAt: at });
-      if (at > (latestActivityAt ?? '')) latestActivityAt = at;
       if (card.day > (lastCompletedByTrack.memory ?? '')) lastCompletedByTrack.memory = card.day;
       const row = rollingDay(dayOf(at));
       if (row) recordRollingAttempt(row, fact, at, restSettings.timeZone);
@@ -440,10 +472,10 @@ export function openPlanningDay(
         id, at, title: card.key, ...(conceptId ? { conceptId } : {}), outcome, format: 'practice', purpose: fact.purpose,
       });
     }
-    for (const id of examReturns) {
-      collectExamReturn(returnReceipts, materials.get(id), canAnalyze(id) && canAnalyze(intakeIdFor(id)));
+    for (const [id, event] of examReturns) {
+      await collectExamReturn(read, returnReceipts, materials.get(id), canAnalyze(id) && canAnalyze(intakeIdFor(id)), event);
     }
-    return { latestActivityAt, lastInterleavedAt };
+    return { latestActivityAt, latestDraftAt, latestVocabDay, lastInterleavedAt };
   }
 
   // 只为本次推荐计算排除项。冻结题面、当前题面、题源关联和有效评分均可能指向被拒概念。
@@ -666,9 +698,18 @@ export function openPlanningDay(
     }
     const contextHits = [texts, stems, titles].map(text => text.slice(0, 2000));
     const vocabRehearsal = projectVocabDeckPractice({ words, contextHits, day }) ?? (vocab && projectVocabRehearsal(vocab));
+    const formalResults = new Map<FactSnapshot, NonNullable<Parameters<typeof workbookAttemptView>[3]>>();
+    for (const fact of pendingFacts) {
+      if (fact.type !== workbookAttemptType || directHolds.has(fact.ref.id)) continue;
+      const attempt = workbookAttempt(fact.value);
+      const release = attempt.paper.assessmentRelease;
+      if (!release || release.releaseRef.id !== attempt.paperId || directHolds.has(attempt.paperId)) continue;
+      const view = await readWorkbookAssessment(tx, release, fact.ref, { purpose: storagePurpose, held: directHolds });
+      if ('result' in view) formalResults.set(fact, view.result);
+    }
     const corrections = await collectPendingCorrectionSources(
       tx, pendingFacts, assessments.personal, storageRead, directHolds, flowSnap.suppressedErrorKeys, flowSnap.suppressedConceptIds,
-      appealsByAttempt,
+      appealsByAttempt, refused, formalResults,
     );
     if (offline) for (const row of corrections) {
       const ids = correctionSources.get(row.paperId) ?? new Set<string>();

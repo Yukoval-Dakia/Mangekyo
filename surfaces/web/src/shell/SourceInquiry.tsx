@@ -1,5 +1,6 @@
 import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
-import { api, formatLearnerError, requestId, type StudyAttachment } from '../api';
+import { invalidateOriginal, verifiedOriginal, watchOriginal } from '../materials-v2/source-revision';
+import { api, ApiError, formatLearnerError, requestId, type StudyAttachment } from '../api';
 import { Button } from '../ui';
 import type { SourceAsk } from './desk-lens-events';
 
@@ -9,11 +10,11 @@ const prompts = {
   quote: '只把这句原话收进我的活教材',
 };
 type Action = keyof typeof prompts;
-type Page = { id: string; rev: number; title: string };
+type Page = { id: string; rev: number; title: string; position: string };
 type Result =
   | { kind: 'choose'; pages: Page[] }
-  | { kind: 'compare'; title: string; passage: string | null; difference?: { kind: string; action: string } | null }
-  | { kind: 'proposed'; title: string; pageId: string; proposalId: string }
+  | { kind: 'compare'; title: string; pageId: string; pageRev: number; passage: string | null; difference?: { kind: string; action: string } | null }
+  | { kind: 'proposed'; title: string; position: string; pageId: string; proposalId: string }
   | { kind: 'premise'; attachment: StudyAttachment };
 
 export function SourceInquiry({ source, busy, recipient, onAsk, ask }: {
@@ -29,11 +30,27 @@ export function SourceInquiry({ source, busy, recipient, onAsk, ask }: {
   const [proposal, setProposal] = useState<Extract<Result, { kind: 'proposed' }>>();
   const controller = useRef<AbortController | null>(null);
   const [intent] = useState(requestId);
-  useLayoutEffect(() => () => controller.current?.abort(), []);
+  const [stale, setStale] = useState<'checking' | 'ready' | 'blocked'>();
+  useLayoutEffect(() => {
+    const stop = watchOriginal(source.id, () => {
+      controller.current?.abort();
+      setStale('checking');
+    });
+    const checked = (event: Event) => {
+      const { id, enabled } = (event as CustomEvent<{ id: string; enabled: boolean }>).detail;
+      if (id === source.id) setStale(prev => prev && (enabled ? 'ready' : 'blocked'));
+    };
+    window.addEventListener(verifiedOriginal.name, checked);
+    return () => {
+      stop();
+      controller.current?.abort();
+      window.removeEventListener(verifiedOriginal.name, checked);
+    };
+  }, [source.id]);
   useImperativeHandle(ask, () => question => run('premise', undefined, question));
   const sentence = source.quote.split(/(?<=[。！？!?])|(?<=\.)\s+|\r?\n/u)[0]!;
   async function run(next: Action, page?: Page, question = prompts.premise) {
-    if (busy || controller.current || (next === 'premise' && !recipient)) return;
+    if (stale || busy || controller.current || (next === 'premise' && !recipient)) return;
     const abort = new AbortController();
     controller.current = abort;
     setAction(next);
@@ -46,6 +63,8 @@ export function SourceInquiry({ source, busy, recipient, onAsk, ask }: {
           ...source, action: next, requestId: intent, quote: next === 'quote' ? sentence : source.quote,
           ...(next === 'premise' && { scope }),
           ...(page && { pageId: page.id, pageRev: page.rev }),
+          ...(!page && next === 'quote' && result?.kind === 'compare' &&
+            { pageId: result.pageId, pageRev: result.pageRev }),
         },
       });
       if (abort.signal.aborted) return;
@@ -65,13 +84,21 @@ export function SourceInquiry({ source, busy, recipient, onAsk, ask }: {
         if (!await onAsk(question, selected)) setError('问题未能送达，请核对同伴设置后重试。');
       } else setResult(response);
     } catch (reason) {
-      if (!abort.signal.aborted) setError(formatLearnerError(reason, '请重新打开原件并选取原话。'));
+      if (abort.signal.aborted) return;
+      if (reason instanceof ApiError && (reason.code === 'source_revision_changed' || [403, 404].includes(reason.status)))
+        invalidateOriginal(source.id);
+      else setError(formatLearnerError(reason, '请重新打开原件并选取原话。'));
     } finally {
       controller.current = null;
       if (!abort.signal.aborted) setPending(false);
     }
   }
 
+  if (stale) return <section className="source-inquiry" role="status">
+    {stale === 'ready' ? '已更新原件，请在正文重新选段。'
+      : stale === 'blocked' ? '原件暂时不可用，请核对用途。' : '正在核实原件，旧选段已停用。'}
+    {stale !== 'ready' && <Button variant="text" onClick={() => invalidateOriginal(source.id)}>重新核实</Button>}
+  </section>;
   return <section className="source-inquiry" aria-label="追问原文">
     <blockquote>{source.quote}</blockquote>
     <small>{recipient ? `提问时将问题和以上选段发送给${recipient}。` : '请先在设置中确认同伴模型。'}</small>
@@ -96,8 +123,14 @@ export function SourceInquiry({ source, busy, recipient, onAsk, ask }: {
       {pending && '正在核对选段…'}
       {error}
       {result?.kind === 'choose' && action && (result.pages.length
-        ? <>要用哪一页？{result.pages.map(page =>
-          <Button key={page.id} variant="text" size="sm" onClick={() => void run(action, page)}>{page.title}</Button>)}</>
+        ? <>要用哪一页？{result.pages.map((page, i) =>
+          <div key={page.id}>
+            <Button variant="text" size="sm" onClick={() => void run(action, page)}>
+              {i + 1}. {page.title}{action === 'quote' && ` · ${page.position}`}
+            </Button>
+            <a href={'/textbooks/page#textbook=' + encodeURIComponent(page.id)} target="_blank" rel="noopener noreferrer"
+              aria-label={`核对第 ${i + 1} 本《${page.title}》`}>核对教材</a>
+          </div>)}<Button variant="text" size="sm" onClick={() => setResult(undefined)}>取消选择</Button></>
         : '还没有可用于教学的活教材页，请先在教材架创建或授权一页。')}
       {result?.kind === 'compare' && <>
         <strong>对照《{result.title}》</strong>
@@ -109,7 +142,7 @@ export function SourceInquiry({ source, busy, recipient, onAsk, ask }: {
         </> : <p>没有定位到能与这段原话直接对照的教材段落。</p>}
       </>}
       {proposal && <p>黄灯待审 · 已向<a href={`/textbooks/page#textbook=${proposal.pageId}`}>《{proposal.title}》</a>
-        提交原话，确认前不会修改正文。</p>}
+        提交原话，拟放在{proposal.position}。确认前不会修改正文。</p>}
     </div>
   </section>;
 }

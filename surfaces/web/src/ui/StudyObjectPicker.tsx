@@ -175,7 +175,10 @@ type BusQueryRes = {
   }[];
 };
 type FaultPatternRes = {
-  patterns?: readonly { id?: string; faultTag?: string; label?: string; summary?: string; conceptTitle?: string; count?: number }[];
+  patterns?: readonly {
+    id?: string; faultTag?: string; label?: string; summary?: string; conceptTitle?: string; count?: number;
+    anchor?: { tenSecondCheck?: string };
+  }[];
 };
 type ReviewItemRes = readonly { id?: string; concept?: string; prompt?: string; faultSummary?: string; paperId?: string }[];
 
@@ -227,6 +230,9 @@ export function StudyObjectPickerDialog({
   const [catalog, setCatalog] = useState<StudyObjectItem[]>([]);
   const [draft, setDraft] = useState<StudyObjectItem[]>([...selected]);
   const inputRef = useRef<HTMLInputElement>(null);
+  const reviewItems = useRef<Promise<StudyObjectItem[]> | null>(null);
+  const includeFaults = allowedKinds.includes('fault');
+  const includeMistakes = allowedKinds.includes('mistake');
   const allowedSet = useMemo(() => new Set<StudyObjectKind>(allowedKinds), [allowedKinds]);
   const busKinds = useMemo(() => allowedKinds.filter(k => k !== 'fault'), [allowedKinds]);
 
@@ -237,6 +243,39 @@ export function StudyObjectPickerDialog({
     setTab('all');
     window.setTimeout(() => inputRef.current?.focus(), 20);
   }, [open, selected]);
+
+  useEffect(() => {
+    if (!open) return;
+    const ctrl = new AbortController();
+    const opts = { signal: ctrl.signal, cache: 'no-store' as const };
+    const tasks: Promise<StudyObjectItem[]>[] = [];
+    if (includeFaults) {
+      tasks.push(api<FaultPatternRes>('/fault-patterns?patternsOnly=1', opts)
+        .then(res => (res.patterns ?? []).flatMap<StudyObjectItem>((p, i) => {
+          const label = p.label?.trim() || p.faultTag?.trim() || p.anchor?.tenSecondCheck?.trim();
+          if (!label) return [];
+          const sub = [p.conceptTitle, p.summary, p.count ? `累计 ${p.count} 次` : ''].filter(Boolean).join(' · ');
+          return [{
+            id: p.id || `fault:${label}:${i}`, kind: 'fault', title: plainPreview(label, 70), subtitle: plainPreview(sub, 100),
+          }];
+        })).catch(() => []));
+    }
+    if (includeMistakes) {
+      tasks.push(api<ReviewItemRes>('/review', opts)
+        .then(res => (Array.isArray(res) ? res : []).flatMap<StudyObjectItem>((m, i) => {
+          const title = plainPreview(m.concept || m.prompt, 64);
+          return title ? [{
+            id: m.id || `review:${i}`, kind: 'mistake', title, subtitle: plainPreview(m.faultSummary || m.prompt, 100),
+          }] : [];
+        })).catch(() => []));
+    }
+    reviewItems.current = Promise.all(tasks).then(groups => groups.flat());
+    return () => {
+      ctrl.abort();
+      reviewItems.current = null;
+      setCatalog([]);
+    };
+  }, [open, includeFaults, includeMistakes]);
 
   useEffect(() => {
     if (!open) return;
@@ -262,32 +301,7 @@ export function StudyObjectPickerDialog({
             .catch(() => []),
         );
       }
-      if (allowedSet.has('fault')) {
-        tasks.push(
-          api<FaultPatternRes>('/fault-patterns', opts)
-            .then(res => (res.patterns ?? []).flatMap<StudyObjectItem>((p, i) => {
-              const label = p.label?.trim() || p.faultTag?.trim();
-              if (!label) return [];
-              const sub = [p.conceptTitle, p.summary, p.count ? `累计 ${p.count} 次` : ''].filter(Boolean).join(' · ');
-              return [{ id: p.id || `fault:${label}:${i}`, kind: 'fault', title: plainPreview(label, 70), subtitle: plainPreview(sub, 100),
-                    },
-                  ];
-            }),
-              )
-            .catch(() => []),
-        );
-      }
-      if (allowedSet.has('mistake')) {
-        tasks.push(
-          api<ReviewItemRes>('/review', opts)
-            .then(res => (Array.isArray(res) ? res : []).flatMap<StudyObjectItem>((m, i) => {
-              const t = plainPreview(m.concept || m.prompt, 64);
-              return t ? [{ id: m.id || `review:${i}`, kind: 'mistake', title: t, subtitle: plainPreview(m.faultSummary || m.prompt, 100) }] : [];
-            }),
-              )
-            .catch(() => []),
-        );
-      }
+      if (reviewItems.current) tasks.push(reviewItems.current);
       void Promise.all(tasks).then(groups => {
         if (ctrl.signal.aborted) return;
         const merged: StudyObjectItem[] = [];

@@ -96,7 +96,7 @@ suite('P0 data integrity regressions (PG18)', () => {
     );
     await withPostgres(async db => {
       await withAppendOnlyTriggers(db, () => withOnboardingRig(
-        db, { plan, content, companion, learner, activity }, async ({ onboarding, jobs, today, nowMs }) => {
+        db, { plan, content, companion, learner, activity }, async ({ onboarding, jobs, today, nowMs, setClock }) => {
       const runSetup = async (requestId: string, quickPrefs: Json, mode = 'llm') => {
         const job = await jobs.start('onboarding', {
           requestId, quickPrefs, mode, profileText: '高二物理冲刺', timeZone: 'Asia/Shanghai',
@@ -108,6 +108,13 @@ suite('P0 data integrity regressions (PG18)', () => {
       const exams = [{ date: '2026-12-15', title: '期末' }];
       const first = await runSetup('p0-onboard-1', { exams });
       const automatic = await today();
+      for (const [date, count] of [[15, 1], [16, 0]] as const) {
+        setClock(new Date(2026, 11, date).getTime());
+        expect(await onboarding.status()).toMatchObject({
+          currentDate: `2026-12-${date}`, upcomingExamCount: count, counts: { upcomingExamCount: count },
+        });
+      }
+      setClock(nowMs);
       expect([
         automatic.rules.some(r => r.data.kind === 'campaign'), automatic.campaignState,
         automatic.campaignState.description.includes('距考 4–14 天'), (await onboarding.status()).completed,

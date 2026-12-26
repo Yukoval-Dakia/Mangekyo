@@ -1,3 +1,4 @@
+import type { AssetBasis } from './asset-contract.ts';
 import { pushMapValue } from './content-guard.ts';
 import {
   assessExamSpecFreshness, findBuiltinExamSpec, isTopicOutOfSyllabus, reconcileExamSpecSources,
@@ -38,6 +39,7 @@ export type SourceErrataAuditResult = {
   readonly byItemId: Readonly<Record<string, readonly ErrataFlag[]>>;
 };
 export type TriagedPacketItem = {
+  readonly observedRetention?: number;
   readonly id: string; readonly pageNumber?: number | undefined; readonly numberLabel?: string | undefined;
   readonly stemPreview: string; readonly bucket: TriageBucket; readonly priorityScore: number;
   readonly keepReason: string | null; readonly strikeReason: string | null;
@@ -279,6 +281,7 @@ export function runPacketTriage(input: PacketTriageInput): PacketTriageResult {
     ].filter(Boolean).join(' · ');
     const entry = {
       ...base, keepReason, duplicateOfId: prior?.id ?? null,
+      ...(retention !== null && !uncertain && { observedRetention: retention }),
       clusterSize: match?.group.size ?? 1, similarity: prior ? match!.score : null,
     };
     if (!prior && (item.faultPatternMatched || (retention !== null && retention < 0.75))) mustDo.push({ ...entry, bucket: 'must_do' });
@@ -317,7 +320,8 @@ export function applyTriageUserOverrides(
 }
 
 export type PacketTriageRecord = {
-  readonly base: PacketTriageResult; readonly freshness: ExamSpecFreshness | null;
+  readonly base: PacketTriageResult & { readonly teachingBasis?: readonly AssetBasis[] };
+  readonly freshness: ExamSpecFreshness | null;
   readonly overrides: Readonly<Record<string, 'keep' | 'skip'>>;
 };
 export type SavePacketTriageInput = { readonly id: string } & (

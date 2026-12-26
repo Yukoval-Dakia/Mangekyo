@@ -51,7 +51,11 @@ export type ContextBundle = {
   intent: MemoryIntent; data: Partial<Record<MemoryRegion, Json[]>>; omitted: Omission[];
 } & Partial<InventoryNotice> & RecallCursorMeta;
 type RecallWitness = { id: string; rev: number };
-export type SentWitness<W> = W & { fragment?: { itemId: string; slotId: 'answer'; end?: number } | { field: 'answer'; start: number; end: number } };
+export type SentWitness<W> = W & {
+  fragment?: { itemId: string; slotId: 'answer'; end?: number }
+    | { field: 'answer'; start: number; end: number }
+    | { field: 'steer'; step: string; index: number; start: number; end: number };
+};
 export type RecallItem<W> = { value: Json; sent: SentWitness<W>[]; basis?: W[]; expiresAt?: string };
 export type RecallRegions<W> = Map<MemoryRegion, RecallItem<W>[]>;
 type Digest = (text: string) => string;

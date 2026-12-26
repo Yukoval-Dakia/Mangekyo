@@ -31,7 +31,7 @@ export default defineCommand({
 
     const allPages = intakeDocumentPages(archived);
     const targetPages = input.pages ?? retryable;
-    if (archived.extraction.requiresVisionConsent && targetPages.some(page => !retryable.includes(page))) {
+    if (targetPages.some(page => !retryable.includes(page))) {
       throw new IntakeVisionRetryConflict('请只重试尚未成功的页面。');
     }
     const overwritesLearnerAnswer = archived.extraction.drafts?.questions.some(question =>

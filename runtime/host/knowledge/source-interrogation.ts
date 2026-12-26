@@ -1,5 +1,5 @@
 import {
-  factId, readable, listFactIds, listFactsStatus, listLiveFactRows, readAvailable, readEdgeDirectory,
+  factId, FactReadDeniedError, stableId, readable, listFactIds, listFactsStatus, listLiveFactRows, readAvailable, readEdgeDirectory,
   readObjectCatalog, snapshotFactReaders,
   type FactId, type FactSnapshot, type LiveFactRow, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
@@ -11,6 +11,8 @@ import {
   allocateQuoteBlockId, borrowedSlices, canInterrogate, groundedSlice, matchSourceBook, parallelPassage,
   quietShelfEntry, sourceInterrogationView, type SourceBook,
 } from '@mangekyo/module-content/views/source-interrogation-view';
+import type { TextbookRevision } from '@mangekyo/module-content/views/textbook-edits';
+import { intakeTextOf, materialTextOf } from '../core/reading.ts';
 import { materialType } from '@mangekyo/module-content/views/text-material';
 import { parseTextbookPage, textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { compareReadingPassages } from '@mangekyo/module-content/views/source-reconciler';
@@ -19,7 +21,7 @@ import { readCarePauseStatus } from '../core/care-pause.ts';
 import { intakeIdFor, RequestError, storageRead, teachingRead } from '../core/identity.ts';
 import { trySync } from '../core/read-support.ts';
 import { readingGrant, readMaterialText } from '../core/reading.ts';
-import { resolveSource } from './source-read.ts';
+import { readKnowledgeGraph, resolveSource } from './source-read.ts';
 
 async function openOriginal(tx: ReadTransaction, id: string) {
   const material = await readMaterialText(tx, id);
@@ -106,7 +108,7 @@ export async function interrogateSource(tx: ReadTransaction, id: string, input: 
   if (fact.type !== materialType || !canInterrogate(source.grants) || (await readCarePauseStatus(tx)).active)
     throw new RequestError(403, '这份原件当前不能用于教学。');
   if (input.materialRev !== fact.rev || (input.intakeRev ?? null) !== (textFact?.rev ?? null))
-    throw new RequestError(409, '原件已更新，请重新选段。');
+    throw new RequestError(409, '原件已更新，请重新选段。', 'source_revision_changed');
   const slice = groundedSlice(source, input.start, input.quote, input.action === 'quote' ? 'sentence' : 'passage');
   if (!slice) throw new RequestError(422, '选段未逐字命中原文，请重新选择同一段中的原话，摘入时仅限一句。');
   const quote = slice.body.text;
@@ -120,6 +122,11 @@ export async function interrogateSource(tx: ReadTransaction, id: string, input: 
   if (input.action !== 'compare' && input.action !== 'quote') throw new RequestError(400, '追问方式无效。');
   const receipt = textFact && source.grants[1]?.purposePreset === 'learning'
     ? await openReceiptSource(tx, factId(id), textFact.rev) : undefined;
+  const conceptId = receipt?.link && receipt.receipt.matchedConcept?.id;
+  const graph = conceptId && await readKnowledgeGraph(tx, {
+    conceptId, hops: 1, edgeKinds: ['explains', 'maps_to_chapter'], direction: 'both',
+  }, { recipient: 'workspace', maySend: row => row.ref.learner === tx.learner }, (_source, f) => f);
+  const links = new Set<string>(graph ? graph.results.filter(f => f.type === textbookPageType).map(f => f.ref.id) : []);
   const target = receipt?.target?.book;
   const books: SourceBook[] = [];
   for (const book of await liveBooks(tx, input.pageId)) {
@@ -129,27 +136,81 @@ export async function interrogateSource(tx: ReadTransaction, id: string, input: 
     }));
     if (resolved) books.push(book);
   }
-  const aligned = books.find(book => book.id === target?.id && book.rev === target.rev);
-  const book = aligned ?? matchSourceBook(source, quote, books);
-  if (!book) return { kind: 'choose' as const, pages: books.map(({ id, rev, page }) => ({ id, rev, title: page.title })) };
-  if (input.pageId !== undefined && input.pageRev !== book.rev) throw new RequestError(409, '教材已更新，请重新对照。');
+  const explicit = input.pageId !== undefined;
+  const book = explicit ? books[0] : matchSourceBook(source, quote, books, links, textFact?.id);
+  const aligned = book && links.has(book.id) && target?.id === book.id && target.rev === book.rev;
+  if (explicit && (!book || input.pageRev !== book.rev))
+    throw new RequestError(409, '教材已更新或不可用，请重新选择。', 'target_revision_changed');
+  if (!book) return {
+    kind: 'choose' as const,
+    pages: books.flatMap(({ id, rev, page }) => {
+      const last = page.blocks.at(-1);
+      if (input.action === 'quote' && !last) return [];
+      return [{ id, rev, title: page.title, position: quotePosition(page.blocks, last?.id) }];
+    }),
+  };
   const title = book.page.title;
   if (input.action === 'compare') {
-    const block = aligned?.page.blocks.find(item => item.id === target?.blockId);
+    const block = aligned ? book.page.blocks.find(item => item.id === target?.blockId) : undefined;
     const passage = block?.body.kind === 'text' ? block.body.text : parallelPassage(book, quote);
-    const conceptId = receipt?.receipt.matchedConcept?.id;
     const difference = conceptId && aligned && passage
       ? compareReadingPassages({ conceptId, quote }, { conceptId, quote: passage }) : null;
-    return { kind: 'compare' as const, title, passage, difference };
+    return { kind: 'compare' as const, title, passage, difference, pageId: book.id, pageRev: book.rev };
   }
   const last = book.page.blocks.at(-1);
   const blockId = last ? allocateQuoteBlockId(book.page, slice.blockId) : null;
   if (!last || !blockId) throw new RequestError(409, '教材已变化或已有这句原话。');
   const basis = facts.map(({ ref, type, accessEpoch }) => ({ id: ref.id, rev: ref.rev, type, epoch: accessEpoch }));
-  const afterId = aligned && target ? target.blockId : last.id;
+  const afterId = !explicit && aligned && target ? target.blockId : last.id;
   const edit = { kind: 'insert_after', afterId, blockId, body: slice.body };
   return {
-    kind: 'quote' as const, title,
+    kind: 'quote' as const, title, position: quotePosition(book.page.blocks, afterId),
     revision: { id: book.id, expectedRev: book.rev, clientEditSeq: book.rev + 1, edits: [edit], basis, updateSource: 'material' },
+  };
+}
+
+function quotePosition(blocks: SourceBook['page']['blocks'], afterId?: string) {
+  const offset = blocks.findIndex(block => block.id === afterId);
+  if (offset < 0) return '原插入位置已不可用';
+  return offset === blocks.length - 1 ? '章末' : `第 ${offset + 1} 段后`;
+}
+
+/** The quote key binds the original UTF-16 offset and verbatim text. Never infer a replacement. */
+export async function reviewSourceQuote(tx: ReadTransaction, revision: TextbookRevision, target: SourceBook) {
+  const [edit] = revision.edits;
+  if (revision.edits.length !== 1 || edit?.kind !== 'insert_after' || edit.body.kind !== 'text') return;
+  const source = revision.basis?.find(ref => ref.type === materialType && edit.blockId.startsWith(`quote-${ref.id}-`));
+  if (!source) return;
+  const denied = () => new FactReadDeniedError('recipient', '摘录出处已不可用。');
+  const current = await readable(() => openOriginal(tx, source.id)).catch(error => {
+    if (error instanceof RequestError && error.status === 404) throw denied();
+    throw error;
+  });
+  if (!current || !canInterrogate(current.source.grants)) throw denied();
+  const document = revision.basis?.find(ref => ref.type === intakeFactType && ref.id === intakeIdFor(source.id));
+  const read = teachingRead(tx);
+  const old = await read.fact(source.id, { mode: 'pinned', rev: source.rev });
+  const doc = document && await read.fact(document.id, { mode: 'pinned', rev: document.rev });
+  const original = doc ? intakeTextOf(doc).text : materialTextOf(old).text;
+  const quote = edit.body.text;
+  if (!quote) throw denied();
+  let start = original.indexOf(quote);
+  while (start >= 0) {
+    const key = `quote-${source.id}-${stableId(String(start), quote)}`;
+    if (edit.blockId === key || edit.blockId.startsWith(key + '-')) break;
+    start = original.indexOf(quote, start + 1);
+  }
+  if (start < 0) throw denied();
+  const { text, title } = current.source;
+  const pos = text.indexOf(quote);
+  const changed = text !== original && (pos < 0 || pos !== text.lastIndexOf(quote));
+  const { fact, textFact } = current.material.sourceRef;
+  return {
+    id: source.id, title, quote, position: quotePosition(target.page.blocks, edit.afterId),
+    changed, priorRev: document?.rev ?? source.rev, currentRev: textFact?.rev ?? fact.rev,
+    ...(changed && {
+      ambiguous: pos >= 0, currentExcerpt: text.slice(start, start + quote.length).toWellFormed(),
+      confirmation: stableId('retain-historical', edit.blockId, String(fact.rev), String(textFact?.rev), String(target.rev)),
+    }),
   };
 }

@@ -18,6 +18,7 @@ import { CuriosityEcho, exploreCuriosity, SaveCuriosity } from './CuriosityEcho'
 import { reconcilePocketCard } from './today-v2/ExamTaperCard';
 import StudioCritiqueSurface from './studio-critique/StudioCritiqueSurface';
 import { QuestionBankTab } from './materials-v2/QuestionBankTab';
+import { useTodayPlan } from './today-v2/today-plan';
 import { ExamMinefieldPanel } from './textbook/ExamMinefieldPanel';
 import { UnifiedCaptureSheet, type UnifiedCaptureResult } from './ui/UnifiedCaptureSheet.tsx';
 import type { Settings, StudyAttachment } from './api.ts';
@@ -45,9 +46,9 @@ beforeEach(() => {
   });
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
-const q = (id: string, choices: string[], more = {}) => ({
+const q = (id: string, choices: string[], more = {}, prompt = 'p') => ({
   id, title: id, kind: 'question', status: 'presented', questionRef: { id: MATERIAL, rev: 1, source: 'inline' },
-  snapshot: { kind: 'choice', prompt: 'p', choices }, ...more });
+  snapshot: { kind: 'choice', prompt, choices }, ...more });
 const lesson = (blocks: object[], status: Classroom['status'] = 'active') => ({
   id: MATERIAL, rev: 1, topic: 't', minutes: 5, status, sessionId: MATERIAL,
   steps: [], activeStepId: null, handout: { version: 2, rev: 1, blocks } }) as unknown as Classroom;
@@ -78,21 +79,15 @@ it.each(['active', 'archived'])('MAN-479 %s 复核撤下打印树，迟到的读
   } finally { await view.unmount(); }
 });
 
+function Lesson({ initial }: { initial: Classroom }) {
+  const [room, setRoom] = useState(initial);
+  return pane(room, setRoom);
+}
+
 it('MAN-672 跳过随堂题后保留题面并撤下作答与提交控件', async () => {
-  const lesson = (status: 'unpresented' | 'skipped'): Classroom => ({
-    id: MATERIAL, rev: 1, topic: 't', minutes: 5, status: 'active', sessionId: MATERIAL, steps: [], activeStepId: null,
-    handout: { version: 2, rev: 1, blocks: [{
-      id: 'q', title: 'q', kind: 'question', status, questionRef: { id: MATERIAL, rev: 1, source: 'inline' },
-      snapshot: { kind: 'choice', prompt: '1+1', choices: ['1', '2'] },
-    }] },
-  });
-  function Lesson() {
-    const [room, setRoom] = useState(lesson('unpresented'));
-    return <ClassroomHandoutPane room={room} focusedBlockId={null} onFocusBlock={vi.fn()} onRoomUpdated={setRoom}
-      onArchive={async () => false} archiving={false} />;
-  }
-  reply = () => json({ ...lesson('skipped'), changedBlockIds: ['q'] });
-  await using view = scoped(await mountComponent(<Lesson />));
+  const room = (status: 'unpresented' | 'skipped') => lesson([q('q', ['1', '2'], { status }, '1+1')]);
+  reply = () => json({ ...room('skipped'), changedBlockIds: ['q'] });
+  await using view = scoped(await mountComponent(<Lesson initial={room('unpresented')} />));
   const body = () => view.container.querySelector('.classroom-question-block')!;
   expect(body().querySelectorAll('input[type=radio], button')).toHaveLength(3);
   await clickElement(view.container.querySelector('.classroom-block-actions button:last-child')!);
@@ -119,12 +114,8 @@ it('MAN-503 原生同组单选按索引区分同文项，首未选、题组独�
 it('MAN-503 提交只发选项原答，提交后与归档态对照编号原文，旧歧义题不猜编号', async () => {
   const done = (answer: string, expected: string, choices = ['1', '2']) => lesson([q('q', choices, {
     status: 'answered', answerState: { answer, expected } })]);
-  function Lesson() {
-    const [room, setRoom] = useState(lesson([q('q', ['1', '2'])]));
-    return pane(room, setRoom);
-  }
   const pending = Promise.withResolvers<Response>();
-  await using view = scoped(await mountComponent(<Lesson />));
+  await using view = scoped(await mountComponent(<Lesson initial={lesson([q('q', ['1', '2'])])} />));
   const radios = [...view.container.querySelectorAll<HTMLInputElement>('input[type=radio]')];
   const submit = view.container.querySelector<HTMLButtonElement>('.classroom-question-submit-row button')!;
   expect(view.container.textContent).not.toContain('参考答案'); expect(submit.disabled).toBe(true);
@@ -265,20 +256,18 @@ it('MAN-408 封存件重试取消后重新核对接收方，不沿用上次勾�
   expect(onConfirm).toHaveBeenCalledExactlyOnceWith(token);
 });
 
-const intakeReplies = (): void => {
-  reply = (url, init) => {
-    if (url.endsWith('/api/lifecycle')) return json({ watermark: '0', tombstones: [] },
-      200, { 'Content-Type': 'application/json', 'X-Deletion-Watermark': '0' });
-    if (url.endsWith('/api/intake')) {
-      const purposePreset = String((init?.body as FormData).get('purposePreset')); const receipt = purposePreset === 'ephemeral_24h'
-        ? { purposePreset, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shredded: true, text: '本机识别出的临时文字' }
-        : { id: MATERIAL, examReturn: (init?.body as FormData).get('intent') === 'exam-return' || undefined,
-          title: '课后速记', fullText: '这道题我卡在哪一步？', revision: 1, purposePreset, pageCount: 1,
-          teaching: false, extraction: { status: 'ok', method: 'utf8' }, original: { mediaType: 'text/plain' } };
-      return json(receipt, 201, { 'Content-Type': 'application/json', 'X-Deletion-Watermark': '0' });
-    }
-    return json({ error: 'unhandled in test' }, 503);
-  };
+const intake: typeof reply = (url, init) => {
+  const headers = { 'Content-Type': 'application/json', 'X-Deletion-Watermark': '0' };
+  if (url.endsWith('/api/lifecycle')) return json({ watermark: '0', tombstones: [] }, 200, headers);
+  if (!url.endsWith('/api/intake')) return json({ error: 'unhandled in test' }, 503);
+  const form = init?.body as FormData;
+  const purposePreset = String(form.get('purposePreset'));
+  const receipt = purposePreset === 'ephemeral_24h'
+    ? { purposePreset, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shredded: true, text: '本机识别出的临时文字' }
+    : { id: MATERIAL, examReturn: form.get('intent') === 'exam-return' || undefined,
+      title: '课后速记', fullText: '这道题我卡在哪一步？', revision: 1, purposePreset, pageCount: 1,
+      teaching: false, extraction: { status: 'ok', method: 'utf8' }, original: { mediaType: 'text/plain' } };
+  return json(receipt, 201, headers);
 };
 
 it('MAN-417 解封冲突重读父子、保留提示，过期或错件的回读不能恢复追加操作', async () => {
@@ -363,23 +352,33 @@ it('MAN-406/464 批注冲突核对独立版本，成功才通知授权订阅者�
 });
 
 async function mountCapture() {
-  intakeReplies(); const saved: UnifiedCaptureResult[] = [];
+  reply = intake;
+  const saved: UnifiedCaptureResult[] = [];
   const view = await mountComponent(createElement(UnifiedCaptureSheet,
     { embedded: true, draftKey: 'test:man116', onSaved: r => saved.push(r) }));
   return { ...scoped(view), saved };
 }
 
-it('MAN-407 封存只为明确选中的这一份登记返卷', async () => {
+it('MAN-407/453 仅已确认返卷刷新当前今天页', async () => {
   await using view = await mountCapture(); const root = view.container;
+  let reads = 0;
+  reply = (url, init) => url.includes('/today?')
+    ? json({ items: [], protectedItems: [], rules: [], alternatives: [], totalMinutes: ++reads })
+    : intake(url, init);
+  function Today() {
+    return <output>{useTodayPlan('any', undefined, 'Asia/Tokyo', false, false).plan?.totalMinutes}</output>;
+  }
+  await using today = scoped(await mountComponent(<Today />));
   await clickElement(root.querySelector('.m3-capture-slot1 button.m3-chip[aria-pressed]')!);
-  for (const paper of [false, true, false]) {
+  for (const paper of [false, true, true, false]) {
     await setInputValue(root.querySelector('textarea')!, '同一个标题');
     if (paper) await clickElement(root.querySelector('input[name="examReturn"]')!);
     await clickElement(root.querySelector('button[type="submit"]')!); await flushMicrotasks(12);
   }
   expect(view.saved.map(s => [s.metadata?.purposePreset, s.metadata?.examReturn])).toEqual([
-    ['save_only', undefined], ['save_only', true], ['save_only', undefined],
+    ['save_only', undefined], ['save_only', true], ['save_only', true], ['save_only', undefined],
   ]);
+  expect(today.container.textContent).toBe('3');
 });
 
 const capsule = (root: ParentNode) => root.querySelector<HTMLElement>('.purpose-capsule');
@@ -390,9 +389,15 @@ async function choose(root: ParentNode, label: string): Promise<void> {
   const item = menuItems(root).find(btn => btn.textContent?.includes(label));
   expect(item, `menu item ${label}`).toBeTruthy(); await clickElement(item!);
 }
-const sessionReceipt = (status = 'ready', currentTurnId: string | null = 't') => json({
-  id: MATERIAL, caseId: 'companion', status, currentTurnId, turns: [], privacyProfile: 'turn_only',
+const sessionReceipt = (id = MATERIAL, status = 'ready', currentTurnId: string | null = 't') => json({
+  id, caseId: 'companion', status, currentTurnId, turns: [], privacyProfile: 'turn_only',
 }, 202);
+const sessions = () => fetchLog.filter(c => c.url.endsWith('/api/sessions')).map(c => JSON.parse(String(c.init?.body)));
+async function privateText() {
+  const upload = fetchLog.find(c => c.url.endsWith('/api/intake'))!.init!.body as FormData;
+  expect(upload.get('purposePreset')).toBe('turn_only');
+  return (upload.get('file') as File).text();
+}
 
 describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
   it.each([['只我自己存着', 'save_only'], ['交给教研团一起学', 'learning']])('交入：%s 以实际用途提交，不显示临时标记', async (label, purpose) => {
@@ -428,38 +433,31 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
 
   const fire = (type: 'scroll' | 'resize') => act(async () => { window.dispatchEvent(new Event(type)); });
   it('同伴：默认 save_only；只聊这一轮激活虚线态并以 mcpGrants=[] 真实发送', async () => {
-    intakeReplies();
-    const intake = reply, posted: Record<string, unknown>[] = [];
-    reply = (url, init) => {
-      if (url.endsWith('/api/sessions')) {
-        const body = JSON.parse(String(init?.body)) as Record<string, unknown>; posted.push(body);
-        return json({ id: '01ARZ3NDEKTSV4RRFFQ69G5FAX', caseId: 'companion', status: 'pending',
-          currentTurnId: null, turns: [], privacyProfile: 'turn_only' }, 202);
-      }
-      return intake(url, init);
-    };
+    reply = (url, init) => url.endsWith('/api/sessions')
+      ? sessionReceipt('01ARZ3NDEKTSV4RRFFQ69G5FAX', 'pending', null) : intake(url, init);
     await using view = scoped(await mountComponent(createElement(CompanionCorePane, { mode: 'page', settings })));
     const form = () => view.container.querySelector('form')!;
     expect(trigger(view.container)!.textContent).toContain('只我自己存着'); expect(form().getAttribute('data-purpose-mode')).toBeNull();
     await setInputValue(view.container.querySelector('textarea')!, '这道题我卡在哪一步？'); await fire('scroll');
-    expect(form().querySelector('.m3-jump-latest')).toBeNull(); expect(posted).toHaveLength(0);
+    expect(form().querySelector('.m3-jump-latest')).toBeNull();
+    expect(sessions()).toHaveLength(0);
     await clickElement(trigger(view.container)!);
     const ephemeral = menuItems(view.container).find(b => b.textContent?.includes('阅后即焚'))!;
     expect(ephemeral.getAttribute('aria-disabled')).toBe('true'); expect(ephemeral.textContent).toContain('同伴对话暂不支持阅后即焚');
     await clickElement(ephemeral); expect(trigger(view.container)!.textContent).toContain('只我自己存着');
-    await clickElement(trigger(view.container)!);
-    await clickElement(menuItems(view.container).find(b => b.textContent?.includes('只聊这一轮'))!);
+    await choose(view.container, '只聊这一轮');
     expect(form().getAttribute('data-purpose-mode')).toBe('turn_only');
     expect(capsule(view.container)!.textContent).toContain('「仅本轮 · 不入记忆」');
     expect(view.container.querySelector('[aria-label="选要带给同伴的学习项"]')).toBeNull();
     await clickElement(view.container.querySelector('button[type="submit"]')!); await flushMicrotasks(12);
-    expect(posted).toHaveLength(1); const upload = fetchLog.find(call => call.url.endsWith('/api/intake'))?.init?.body as FormData;
-    expect(upload.get('purposePreset')).toBe('turn_only'); expect(await (upload.get('file') as File).text()).toBe('这道题我卡在哪一步？');
-    expect(posted[0]).toMatchObject({
+    expect(await privateText()).toBe('这道题我卡在哪一步？');
+    expect(sessions()).toHaveLength(1);
+    expect(sessions()[0]).toMatchObject({
       caseId: 'companion', question: '这道题我卡在哪一步？', mcpGrants: [],
       attachment: { id: MATERIAL, mode: 'ask', text: '这道题我卡在哪一步？' },
     });
-    expect(posted[0]!.allowBackgroundUnderstanding).toBeUndefined(); expect(form().getAttribute('data-purpose-mode')).toBe('turn_only');
+    expect(sessions()[0].allowBackgroundUnderstanding).toBeUndefined();
+    expect(form().getAttribute('data-purpose-mode')).toBe('turn_only');
   });
 
   it('MAN-493 超限核对两栏，取消不写，失败保留末行，边界内直接收藏', async () => {
@@ -500,7 +498,8 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
       return <>{handoff.render(null)}<CompanionLensSlot open={!seq} route={route} pageLabel="A" settings={settings}
         chats={chats} onOpenCompanion={go} onOpenSettings={vi.fn()} onOpenExploration={handoff.open} /></>;
     }
-    localStorage.setItem('mangekyo:free-chat:companion', 'other'); intakeReplies();
+    localStorage.setItem('mangekyo:free-chat:companion', 'other');
+    reply = intake;
     await using view = scoped(await mountComponent(<Route />));
     await act(() => exploreCuriosity({ topic: 'metro' }, 'Zine'));
     const input = () => view.container.querySelector<HTMLTextAreaElement>('form[data-purpose-mode=turn_only] textarea')!;
@@ -511,8 +510,7 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     expect(view.container.querySelector('.chat-composer .companion-quote-chip')?.textContent).toContain('Zine');
     expect(input().value).toBe('elevator'); expect(fetchLog.some(c => c.init?.method === 'POST')).toBe(false);
     await setInputValue(input(), 'lift'); await clickElement(input().form!.querySelector('button[type=submit]')!);
-    const upload = fetchLog.find(c => c.url.endsWith('/api/intake'))!.init!.body as FormData;
-    expect(upload.get('purposePreset')).toBe('turn_only'); expect(await (upload.get('file') as File).text()).toMatch(/Zine.*metro.*lift/s);
+    expect(await privateText()).toMatch(/Zine.*metro.*lift/s);
     expect(localStorage.getItem('mangekyo:free-chat:companion')).toBe('other');
   });
 
@@ -520,7 +518,6 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     const note = { id: 'metro', topic: '环线', excerpt: '首班车' }; const projects = ['Zine-A', 'Script-B'].map(title => ({
       id: title, title, stage: 'brief', brief: { goal: 'private-goal' }, summaryMarkdown: 'private-body', drafts: [],
     }));
-    intakeReplies(); const intake = reply;
     reply = (url, init) => {
       if (url.endsWith('/studio-critique/projects')) return json({ projects });
       if (url.includes('/curiosity/wilderness?')) return json({ notes: [note],
@@ -541,8 +538,7 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     await tab(1); await explore(); expect(preview()).toBe('环线\n首班车');
     await setInputValue(view.container.querySelector('.companion-drawer-composer textarea')!, '刻度');
     await clickElement(view.container.querySelector('.companion-drawer-composer button[type=submit]')!);
-    const upload = fetchLog.find(c => c.url.endsWith('/api/intake'))!.init!.body as FormData;
-    expect(upload.get('purposePreset')).toBe('turn_only'); expect(await (upload.get('file') as File).text()).toBe('环线\n首班车\n\n刻度');
+    expect(await privateText()).toBe('环线\n首班车\n\n刻度');
     const post = fetchLog.find(c => c.url.endsWith('/api/sessions'))!.init!.body as string;
     expect(JSON.parse(post).question).toBe('环线\n首班车\n\n刻度'); expect(post).not.toMatch(/Zine-A|Script-B|private-|currentObject/);
     const echo = () => clickElement(view.container.querySelector('.curiosity-echo button')!);
@@ -551,18 +547,15 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
   });
 
   it('MAN-399 探索首轮发出引用，后续独立提问不再带入', async () => {
-    intakeReplies(); const intake = reply;
     reply = (url, init) => url.endsWith('/api/sessions') ? sessionReceipt() : intake(url, init);
     await using view = scoped(await mountComponent(<CompanionCorePane mode="lens" settings={settings} curiosity quote="alpha" />));
     const submit = () => clickElement(view.container.querySelector('button[type=submit]')!);
     await submit(); await setInputValue(view.container.querySelector('textarea')!, 'beta');
     expect(localStorage.getItem(`mangekyo:draft:session:${MATERIAL}`)).toBeNull(); await submit();
-    const posts = fetchLog.filter(c => c.url.endsWith('/api/sessions'));
-    expect(posts.map(c => JSON.parse(String(c.init!.body)).question)).toEqual(['alpha', 'beta']);
+    expect(sessions().map(post => post.question)).toEqual(['alpha', 'beta']);
   });
 
   it('同伴：仅本轮材料回执用途不符时不启动会话，重试沿用原交入标识', async () => {
-    intakeReplies(); const intake = reply;
     reply = (url, init) => url.endsWith('/api/intake')
       ? json({ id: MATERIAL, purposePreset: 'learning' }, 201, { 'X-Deletion-Watermark': '0' })
       : intake(url, init);
@@ -719,6 +712,10 @@ it('MAN-455 只读预览，确认一次，重开后可找回阅读态隐藏的�
   const posts = () => fetchLog.filter(r => r.init?.method === 'POST');
   const bodies = () => posts().map(r => JSON.parse(String(r.init?.body))); reply = (_, init) => {
     if (init?.method !== 'POST') return json({ notes: [{ id: MATERIAL, ...versions.at(-1), versions }] });
+    if (versions.length >= 3) {
+      versions.push({ ...old, rev: versions.length + 1, markdown: 'other-' + versions.length });
+      return json({}, 409);
+    }
     versions.push({ ...old, rev: 3 }); return json({ id: MATERIAL, rev: 3 });
   };
   onTestFinished(() => history.replaceState(null, '', '/'));
@@ -737,6 +734,21 @@ it('MAN-455 只读预览，确认一次，重开后可找回阅读态隐藏的�
   await act(async () => { confirm.click(); confirm.click(); });
   await view.rerender(<Organizer key="reopen" materials={[]} />); await click('.organizer-kept button');
   expect(field().value).toBe('local'); expect(bodies()).toMatchObject([{ id: MATERIAL, expectedRev: 2, restoreRev: 1 }]);
+  const resolve = async (choice: string, button = 'primary') => {
+    await click('.organizer-history-preview .organizer-note-actions .' + choice + '-button');
+    await click('dialog footer .' + button + '-button');
+  };
+  await resolve('text', 'text');
+  expect(field().value).toBe('local');
+  for (const baseline of [3, 4]) {
+    if (document.querySelector('.organizer-history-preview')) await resolve('tonal');
+    await click('.organizer-editor button[type=submit]');
+    expect(bodies().at(-1)).toMatchObject({ expectedRev: baseline, markdown: 'local' });
+    expect(document.querySelector('.organizer-history-preview')?.textContent).toContain('other-' + baseline);
+  }
+  await resolve('text');
+  expect(field().value).toBe('other-4');
+  expect(posts()).toHaveLength(3);
 });
 
 it.each([
@@ -755,12 +767,15 @@ it.each([
       return body.includeSourceMaterial ? json({ id: item.id, rev: 3 }) : json(payload, status);
     }
     if (url.includes('/iqdb/questions')) {
-      return json({ questions: [item], archetypeFolding: { clusters: [], unclusteredQuestionIds: [item.id] } });
+      const sourceMaterialId = 'C'.repeat(26);
+      const blocked = { ...item, id: 'B'.repeat(26), teachingAuthorized: true, sourceMaterialId };
+      return json({ questions: [item, blocked], archetypeFolding: { clusters: [], unclusteredQuestionIds: [] } });
     }
     return json(url.includes('/review') ? [] : { materials: [], watermark: '0', tombstones: [] });
   };
   await using view = scoped(await mountComponent(<QuestionBankTab />));
   await flushMicrotasks();
+  expect(view.container.querySelector('a[href="/materials/saved/' + 'C'.repeat(26) + '"]')).toBeTruthy();
   const byText = (t: string) => [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes(t));
   await clickElement(byText('允许用于出题与练习')!);
   await flushMicrotasks();
@@ -788,16 +803,15 @@ it('MAN-393/442/496/497 纸卡时区传递、同稿无变更、旧页归档收�
   reply = url => url.includes('deletion')
     ? json({ deletionWatermark: '0' })
     : json({ stabilizedCount: 1, flaggedCount: 0, notesCreated: [] }, 200, { 'X-Deletion-Watermark': '0' });
-  await reconcilePocketCard({
-    version: 'v1', generatedDate: '2027-01-03', timeZone: 'Asia/Tokyo', title: '卡', totalItems: 1, panels: [],
-  }, [{ code: 'PK-01', topic: '电磁感应', mark: 'checked' }], 'req-tz-1');
-  const tzPost = fetchLog.find(c => c.url.endsWith('/today/pocket-cheatsheet/reconcile'));
-  expect(JSON.parse(String(tzPost?.init?.body)).timeZone).toBe('Asia/Tokyo');
-  await reconcilePocketCard({
-    version: 'v1', generatedDate: '2027-01-03', timeZone: '', title: '卡', totalItems: 1, panels: [],
-  }, [{ code: 'PK-01', topic: '电磁感应', mark: 'checked' }], 'req-tz-2');
-  const fallbackPost = fetchLog.filter(c => c.url.endsWith('/today/pocket-cheatsheet/reconcile')).at(-1);
-  expect(JSON.parse(String(fallbackPost?.init?.body)).timeZone).toBeTruthy();
+  for (const [i, timeZone] of ['Asia/Tokyo', ''].entries()) {
+    await reconcilePocketCard({
+      version: 'v1', generatedDate: '2027-01-03', timeZone, title: '卡', totalItems: 1, panels: [],
+    }, [{ code: 'PK-01', topic: '电磁感应', mark: 'checked' }], 'req-tz-' + (i + 1));
+  }
+  const zones = fetchLog.filter(c => c.url.endsWith('/today/pocket-cheatsheet/reconcile'))
+    .map(c => JSON.parse(String(c.init?.body)).timeZone);
+  expect(zones[0]).toBe('Asia/Tokyo');
+  expect(zones[1]).toBeTruthy();
 
   // MAN-496: CuriosityEcho handles already_archived, revision_conflict (no auto-retry) & 500 retry.
   const archived = vi.fn(), refreshed = vi.fn();
@@ -805,29 +819,27 @@ it('MAN-393/442/496/497 纸卡时区传递、同稿无变更、旧页归档收�
     sourceKind: 'open_question' as const, purpose: ['curiosity'] as const,
     noteId: MATERIAL, rev: 1, topic: '地铁环线', prompt: '旧日回声',
   };
+  const echo = (rev = 1) =>
+    <CuriosityEcho echo={{ ...baseEcho, rev }} context="物理" onArchive={archived} onRefresh={refreshed} />;
+  async function archive(root: ParentNode) {
+    await clickElement(root.querySelector('.curiosity-echo button')!);
+    await clickElement(root.querySelector('.curiosity-echo footer button')!);
+  }
   reply = () => json({ error: 'archived', code: 'open_question_already_archived' }, 409);
-  await using echoDone = scoped(await mountComponent(
-    <CuriosityEcho echo={baseEcho} context="物理" onArchive={archived} onRefresh={refreshed} />,
-  ));
-  await clickElement(echoDone.container.querySelector('.curiosity-echo button')!);
-  await clickElement(echoDone.container.querySelector('footer button')!);
+  await using echoDone = scoped(await mountComponent(echo()));
+  await archive(echoDone.container);
   expect(archived).toHaveBeenCalledWith(MATERIAL, 'already_archived');
   expect(echoDone.container.querySelector('.curiosity-echo')).toBeNull();
 
   fetchLog.length = 0;
   reply = () => json({ error: 'conflict', code: 'revision_conflict' }, 409);
-  await using echoConf = scoped(await mountComponent(
-    <CuriosityEcho echo={baseEcho} context="物理" onArchive={archived} onRefresh={refreshed} />,
-  ));
-  await clickElement(echoConf.container.querySelector('.curiosity-echo button')!);
-  await clickElement(echoConf.container.querySelector('footer button')!);
+  await using echoConf = scoped(await mountComponent(echo()));
+  await archive(echoConf.container);
   expect(fetchLog.filter(c => c.url.endsWith('/me/open-questions'))).toHaveLength(1);
   expect(echoConf.container.querySelector('footer button')?.textContent).not.toContain('想通了');
   // Same noteId with newer rev resets transient conflict state and allows archiving the new rev.
   reply = () => json({ commandId: 'c-arch', state: 'done', wrote: [{ id: MATERIAL, rev: 3 }] }, 201);
-  await echoConf.rerender(
-    <CuriosityEcho echo={{ ...baseEcho, rev: 2 }} context="物理" onArchive={archived} onRefresh={refreshed} />,
-  );
+  await echoConf.rerender(echo(2));
   expect(echoConf.container.querySelector('[role="alert"]')).toBeNull();
   await clickElement(echoConf.container.querySelector('footer button')!);
   expect(JSON.parse(String(fetchLog.at(-1)?.init?.body))).toMatchObject({
@@ -843,24 +855,18 @@ it('MAN-393/442/496/497 纸卡时区传递、同稿无变更、旧页归档收�
     drafts: [{ version: 0, body: '第一稿', annotations: [] }],
     activeLens: null, summaryMarkdown: '摘要', latestDiff: null,
   };
-  let qPostMode: '503' | 'network' | 'ok' = '503';
+  const saved = (commandId: string) => json({ commandId, state: 'done', wrote: [{ id: MATERIAL, rev: 1 }] }, 201);
+  const busy = () => json({ error: 'busy' }, 503);
+  const save = vi.fn((): Response | Promise<Response> => saved('c1'));
   let qGetOk = true;
   let currentEcho: typeof baseEcho | null = null;
-  let pendingPost: Promise<Response> | null = null;
   reply = (url, init) => {
     if (url.endsWith('/studio-critique/projects')) return json({ projects: [proj] });
     if (url.includes('/curiosity/wilderness?')) return qGetOk ? json({ notes: [], echo: currentEcho }) : json({}, 503);
     if (url.endsWith('/me/open-questions') && init?.method === 'POST') {
       const body = JSON.parse(String(init.body)) as { action?: string };
       if (body.action === 'archive') return json({ error: 'conflict', code: 'revision_conflict' }, 409);
-      if (pendingPost) {
-        const current = pendingPost;
-        pendingPost = null;
-        return current;
-      }
-      if (qPostMode === '503') return json({ error: 'busy' }, 503);
-      if (qPostMode === 'network') return Promise.reject(new TypeError('Failed to fetch'));
-      return json({ commandId: 'c1', state: 'done', wrote: [{ id: MATERIAL, rev: 1 }] }, 201);
+      return save();
     }
     return json({});
   };
@@ -882,68 +888,59 @@ it('MAN-393/442/496/497 纸卡时区传递、同稿无变更、旧页归档收�
     .filter(c => c.url.endsWith('/me/open-questions') && c.init?.method === 'POST')
     .map(c => JSON.parse(String(c.init?.body)));
 
-  await setInputValue(input(), '动摩擦为什么近似恒定');
-  await clickElement(saveBtn());
-  expect(input().value).toBe('动摩擦为什么近似恒定');
-  expect(studio.container.textContent).not.toContain('作品主干');
-  qPostMode = 'network';
-  await clickElement(saveBtn());
-  expect(input().value).toBe('动摩擦为什么近似恒定');
+  const question = '动摩擦为什么近似恒定';
+  await setInputValue(input(), question);
+  for (const fail of [busy, () => Promise.reject(new TypeError('Failed to fetch'))]) {
+    save.mockImplementationOnce(fail);
+    await clickElement(saveBtn());
+    expect(input().value).toBe(question);
+    expect(studio.container.textContent).not.toContain('作品主干');
+  }
   expect(qPosts()[0].requestId).toBe(qPosts()[1].requestId);
 
   // Modifying input must rotate requestId; POST ok + GET fail only reads on refresh.
   await setInputValue(input(), '换一个新问题');
-  qPostMode = 'ok';
   qGetOk = false;
   await clickElement(saveBtn());
   expect(qPosts()[2].requestId).not.toBe(qPosts()[1].requestId);
   expect(input().value).toBe('');
   const savedRefreshAlert = studio.container.querySelector('.sc-panel > .sc-row[role="alert"]')?.textContent ?? '';
-  const refreshBtn = () => [...studio.container.querySelectorAll('.sc-panel > .sc-row button')]
-    .find(b => b.textContent === '刷新列表')!;
-  const beforeRefreshPosts = qPosts().length;
+  async function refreshList() {
+    const before = qPosts().length;
+    qGetOk = true;
+    const buttons = studio.container.querySelectorAll('.sc-panel > .sc-row button');
+    await clickElement([...buttons].find(b => b.textContent === '刷新列表')!);
+    expect(qPosts()).toHaveLength(before);
+  }
   currentEcho = baseEcho;
-  qGetOk = true;
-  await clickElement(refreshBtn());
-  expect(qPosts()).toHaveLength(beforeRefreshPosts);
+  await refreshList();
 
   // Pure read-only refresh failure after echo conflict must not report saved state.
   qGetOk = false;
-  await clickElement(studio.container.querySelector('.curiosity-echo button')!);
-  await clickElement(studio.container.querySelector('.curiosity-echo footer button')!);
+  await archive(studio.container);
   await clickElement(studio.container.querySelector('.curiosity-echo footer button')!);
   const pureRefreshAlert = studio.container.querySelector('.sc-panel > .sc-row[role="alert"]')?.textContent ?? '';
   expect(pureRefreshAlert).toBeTruthy();
   expect(pureRefreshAlert).not.toBe(savedRefreshAlert);
   expect(pureRefreshAlert).not.toContain('已保存');
-  const postsAfterConflict = qPosts().length;
-  qGetOk = true;
-  await clickElement(refreshBtn());
-  expect(qPosts()).toHaveLength(postsAfterConflict);
+  await refreshList();
 
   // Editing input while POST is in-flight must re-enable the save button on settle (success & failure).
-  const inflightOk = Promise.withResolvers<Response>();
-  pendingPost = inflightOk.promise;
   await setInputValue(input(), '进行中草稿甲');
-  await clickElement(saveBtn());
-  expect(saveBtn().disabled).toBe(true);
-  await setInputValue(input(), '进行中改写乙');
-  await act(async () => {
-    inflightOk.resolve(json({ commandId: 'c2', state: 'done', wrote: [{ id: MATERIAL, rev: 1 }] }, 201));
-  });
-  await flushMicrotasks(8);
-  expect(input().value).toBe('进行中改写乙');
-  expect(saveBtn().disabled).toBe(false);
-
-  const inflightErr = Promise.withResolvers<Response>();
-  pendingPost = inflightErr.promise;
-  await clickElement(saveBtn());
-  expect(saveBtn().disabled).toBe(true);
-  await setInputValue(input(), '失败中改写丙');
-  await act(async () => { inflightErr.resolve(json({ error: 'busy' }, 503)); });
-  await flushMicrotasks(8);
-  expect(input().value).toBe('失败中改写丙');
-  expect(saveBtn().disabled).toBe(false);
+  for (const [next, response] of [
+    ['进行中改写乙', saved('c2')],
+    ['失败中改写丙', busy()],
+  ] as const) {
+    const pending = Promise.withResolvers<Response>();
+    save.mockReturnValueOnce(pending.promise);
+    await clickElement(saveBtn());
+    expect(saveBtn().disabled).toBe(true);
+    await setInputValue(input(), next);
+    await act(async () => pending.resolve(response));
+    await flushMicrotasks(8);
+    expect(input().value).toBe(next);
+    expect(saveBtn().disabled).toBe(false);
+  }
   await clickElement(saveBtn());
   expect(qPosts().at(-1)).toMatchObject({ action: 'add', question: '失败中改写丙' });
   expect(input().value).toBe('');

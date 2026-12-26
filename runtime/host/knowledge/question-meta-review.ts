@@ -1,5 +1,6 @@
 import {
-  isFactUnavailable, type FactSnapshot, type ReadContext, type ReadTransaction,
+  createAuthorizedFactReader, deletionWatermark, isFactUnavailable, stableId,
+  type ExternalSourceCheck, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import {
@@ -13,12 +14,18 @@ import {
 } from '@mangekyo/module-content/views/question-state';
 import { isUlidToken } from '@mangekyo/module-companion/views/recall-budget';
 import { findFact, jsonDeepEqual, pageId, record, revision, safeSlice } from '@mangekyo/module-content/views/parse';
-import { createExternalSourceReader } from '../core/external-source-host.ts';
+import { captureSourceType, isExternalSourceData } from '@mangekyo/module-capture/views/source';
+import { createExternalSourceReader, externalSourceRecipient, verifyExternalSourceFact } from '../core/external-source-host.ts';
+import { externalTeachingRecipients } from '../core/settings.ts';
 import { purpose as teachingPurpose } from '../core/identity.ts';
 import { trySync } from '../core/read-support.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 
 type Reader = AssetReadContext['read'];
+
+export async function questionReviewGrant(tx: ReadTransaction, recipientId: string) {
+  return stableId('question-meta-review', tx.learner, recipientId, await deletionWatermark(tx));
+}
 
 function assertActive(held: ReadonlySet<string>, id: string) {
   if (held.has(id)) throw new AssetBasisError('题目或来源已暂缓。', 'basis_stale');
@@ -58,13 +65,14 @@ export async function checkQuestionRevisionSources(
 }
 
 export async function reviewQuestionMeta(
-  tx: ReadTransaction, input: unknown, held: ReadonlySet<string>, teaching: Pick<ReadContext, 'fact'>,
-  purpose: string,
+  tx: ReadTransaction, input: unknown, held: ReadonlySet<string>, purpose: string, check?: ExternalSourceCheck,
 ) {
   const proposal = trySync(() => parseQuestionMetaProposal(input));
   if (!proposal) return;
   const metaId = await questionMetaDraftId({ learner: tx.learner, id: proposal.id, rev: proposal.expectedRev });
+  const teaching = createAuthorizedFactReader(tx, teachingPurpose, () => true);
   const own = purpose === teachingPurpose ? teaching : createExternalSourceReader(tx, { purpose });
+  let recipient: ReturnType<typeof externalSourceRecipient> | undefined;
   const read: Reader = {
     async fact(id, options) {
       assertActive(held, id);
@@ -73,7 +81,23 @@ export async function reviewQuestionMeta(
         const current = await reader.fact(id, { mode: 'following' });
         if (current.ref.rev !== options.rev) throw new AssetBasisError('来源版本已变化。');
       }
-      return reader.fact(id, options);
+      const source = await reader.fact(id, options);
+      if (source.type === captureSourceType && isExternalSourceData(source.value)) {
+        if (!check || !proposal.reviewGrant) throw new AssetBasisError('缺少原始教学授权。');
+        if (!recipient) {
+          for (const route of await externalTeachingRecipients()) {
+            if (await questionReviewGrant(tx, route.id) === proposal.reviewGrant) {
+              recipient = externalSourceRecipient(route.id);
+              break;
+            }
+          }
+        }
+        if (!recipient) throw new AssetBasisError('教学接收方已变更。');
+        // Check the original teaching grant separately from the learner's right to review.
+        await verifyExternalSourceFact(tx, source, teachingPurpose, undefined, false, recipient);
+        await verifyExternalSourceFact(tx, source, 'storage', check);
+      }
+      return source;
     },
   };
   try {
@@ -107,11 +131,13 @@ export async function reviewQuestionMeta(
   }
 }
 
-export async function canAcceptQuestionChange(tx: ReadTransaction, type: string, input: unknown, purpose: string) {
+export async function canAcceptQuestionChange(
+  tx: ReadTransaction, type: string, input: unknown, purpose: string, check?: ExternalSourceCheck,
+) {
   const held = await listMemoryHolds(tx);
   const teaching = createExternalSourceReader(tx, { purpose: teachingPurpose });
   if (type === 'content.proposeQuestionMeta') {
-    return Boolean(await reviewQuestionMeta(tx, input, held, teaching, purpose));
+    return Boolean(await reviewQuestionMeta(tx, input, held, purpose, check));
   }
   const change = trySync(() => {
     const { id, expectedRev, basis } = record(input);

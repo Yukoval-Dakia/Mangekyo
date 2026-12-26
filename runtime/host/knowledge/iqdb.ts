@@ -242,10 +242,14 @@ export async function loadExposedQuestionIds(tx: ReadTransaction): Promise<Reado
     }
   }
   for (const id of held) exposed.delete(id);
-  const read = teachingRead(tx);
   const refs = [...exposed].filter(id => ulidExact.test(id) && !counts.has(id)).map(id => factId(id));
   for (const id of await listTombstonedIds(tx, 'fact', refs)) exposed.delete(id);
-  for (const row of await listFactsStatus(tx, refs, assetType)) {
+  const assets = await listFactsStatus(tx, refs, assetType);
+  const snapshots = snapshotFactReaders(tx)(purpose, () => true);
+  await snapshots.preloadFollowing(assets.map(row => row.id));
+  await snapshots.preloadFollowing(await Promise.all(assets.map(row => questionStateId(row.id))));
+  const read = { ...snapshots, fact: snapshots.fact as ReturnType<typeof teachingRead>['fact'] };
+  for (const row of assets) {
     if (!await displayQuestion(read, row.id)) exposed.delete(row.id);
   }
   return exposed;
@@ -389,10 +393,10 @@ export function openIqdb(
   const inspect = (tx: ReadTransaction, id: FactId, pinned?: QuestionRef['rev']) =>
     inspectQuestion(tx, id, pinned, !verificationConfigured);
 
-  async function listQuestions(tx: ReadTransaction, teachingOnly = false) {
+  async function listQuestions(tx: ReadTransaction, teachingOnly = false, create = snapshotFactReaders(tx)) {
     const { rows } = await listStoredQuestionIds(tx, assetType, purpose);
     if (!rows.length) return [];
-    const readers = await bankReaders(tx, rows.map(row => row.id));
+    const readers = await bankReaders(tx, rows.map(row => row.id), create);
     const questions: (NonNullable<Awaited<ReturnType<typeof inspectQuestion>>>['public'] & { teachingAuthorized: boolean })[] = [];
     for (const { id, purpose: purposes } of rows) {
       const strict = hasTeaching(purposes) ? await readAvailable(() => inspectTeachingBankQuestion(
@@ -445,22 +449,39 @@ export function openIqdb(
   return {
     questions: () =>
       host.snapshot(async tx => {
-        const { rows } = await projectQuestionBankStructure(tx, await listQuestions(tx));
+        const readers = snapshotFactReaders(tx);
+        const entries = await listQuestions(tx, false, readers);
+        const { rows } = await projectQuestionBankStructure(tx, entries, {}, readers);
         const { snapshots, conceptsFor, held } = await questionBankSnapshot(tx, { purpose: 'storage', directory: 'bank' });
         const counts = await bankExposureCounts(tx, held);
-        const questions = rows.map(row => {
+        const local = readers('storage', fact => !held.has(fact.ref.id));
+        const sources = new Map<string, FactId>();
+        for (const row of rows) {
+          const fact = snapshots.get(row.id);
+          const asset = fact?.ref.rev === row.rev ? tryParseQuestion(fact) : null;
+          const originals = asset?.intakeConfirmed ? asset.basis?.filter(w => w.type === materialType) : undefined;
+          if (originals?.length === 1 && !held.has(intakeIdFor(originals[0]!.id))) sources.set(row.id, originals[0]!.id);
+        }
+        await local.preloadFollowing([...new Set(sources.values())].flatMap(id => [id, intakeIdFor(id)]));
+        const questions = await Promise.all(rows.map(async row => {
           const fact = snapshots.get(row.id);
           const asset = fact?.ref.rev === row.rev ? tryParseQuestion(fact) : null;
           if (!asset) return row;
           const conceptIds = conceptsFor(row.id);
+          const source = sources.get(row.id);
+          const material = source && await readAvailable(() => local.fact(source, { mode: 'following' }));
+          const doc = source && await readAvailable(() => local.fact(intakeIdFor(source), { mode: 'following' }));
+          const visible = material?.type === materialType && doc?.type === intakeFactType;
           const verificationSummary = row.verificationStatus === 'pending' || row.verificationStatus === 'unverified_ai'
             ? authoredVerificationSummary(asset) : undefined;
           return {
             ...row,
+            ...(visible && { sourceMaterialId: material.ref.id }),
+            ...(visible && (!hasTeaching(material.purpose) || !hasTeaching(doc.purpose)) && { sourceTeachingRequired: true }),
             ...(conceptIds.length ? { conceptIds } : {}),
             ...(verificationSummary ? { verificationStatus: 'unverified_ai' as const, verificationSummary } : {}),
           };
-        });
+        }));
         return {
           questions: questions.map(row => ({ ...row, exposureCount: counts.get(row.id) ?? 0 })),
           archetypeFolding: foldArchetypeClusters({ ...foldingInputsFromSnapshots(snapshots), requiredPurpose: 'storage' }),
@@ -673,10 +694,11 @@ export function openIqdb(
             const authorizeSources = allowed && includeSourceMaterial === true;
             const shared = authorizeSources ? await intakeSharedParentSources(read, question) : undefined;
             const materialIds = new Set([...questionSourceMaterialIds(question, metadata), ...(shared ? [shared.material.ref.id] : [])]);
+            await reader.preloadFollowing([...materialIds].flatMap(id => [id, intakeIdFor(id)]));
             const sources = await Promise.all(
               [...materialIds].map(async materialId => {
                 const material = await read.fact(materialId, { mode: 'following' });
-                const intake = await host.readOrNull(tx, 'storage', intakeIdFor(materialId), { mode: 'following' });
+                const intake = await readAvailable(() => read.fact(intakeIdFor(materialId), { mode: 'following' }));
                 return {
                   id: materialId, rev: material.ref.rev, intakeId: intake?.ref.id, witnesses: intake ? [material, intake] : [material],
                   teaching: hasTeaching(material.purpose),
@@ -1032,9 +1054,10 @@ export async function projectQuestionBankStructure(
   tx: ReadTransaction,
   entries: readonly BankListEntry[],
   options: { readonly readAsset?: AuthorizedAssetReader } = {},
+  readers = snapshotFactReaders(tx),
 ): Promise<{ readonly rows: readonly ProjectedBankEntry[]; readonly groupedIds: ReadonlySet<string> }> {
   if (!entries.length) return { rows: [], groupedIds: new Set() };
-  const snapshots = snapshotFactReaders(tx)(purpose, () => true);
+  const snapshots = readers(purpose, () => true);
   const sources = { ...teachingRead(tx), fact: snapshots.fact as ReturnType<typeof teachingRead>['fact'] };
   const read: AuthorizedAssetReader = options.readAsset ?? (async (id, rev) =>
     tryParseQuestion(await sources.fact(factId(id), { mode: 'pinned', rev })));
@@ -1049,6 +1072,7 @@ export async function projectQuestionBankStructure(
     }
   }
   const partLinks = await loadPartOfLinks(tx, authorized.map(e => e.id));
+  await snapshots.preloadPinned([...partLinks.values()].map(({ id, rev }) => ({ id, rev })));
   for (const entry of authorized) {
     const asset = await read(factId(entry.id), entry.rev).catch(() => null);
     if (!asset) continue;

@@ -10,6 +10,7 @@ import { CaptureInputs } from '../ui/CaptureInputs';
 import { readPocketPhoto, type PocketReadings } from './pocket-photo';
 import { Button, SurfaceCard } from '../ui';
 import { handleSpaNavigation } from './shared';
+import { isUlid } from '../shared/safe-values';
 import { formatDayLabel, type PocketCheatSheetData, type TodayExamTaper, type TodayPlanV2 } from './today-types';
 
 export type ExamTaperCardData = Omit<TodayExamTaper, 'reviews'> & {
@@ -31,6 +32,7 @@ export type PocketReconcileReceipt = {
     readonly topic: string;
   }[];
   readonly summary?: string;
+  readonly acknowledgment?: { id: string; rev: number };
 };
 
 type PendingPocketEntry = {
@@ -40,6 +42,7 @@ type PendingPocketEntry = {
   readonly accessToken: string;
 };
 type PocketSaveStatus = {
+  readonly notes?: readonly { id: string; label: string }[];
   readonly phase: 'saved' | 'uncertain' | 'rejected' | 'expired';
   readonly message: string;
 };
@@ -536,7 +539,7 @@ function PocketEditor({ sheet, visible, onReview, onStale }: {
     if (request.signal.aborted) return;
     setScanning(false);
     setPhoto(result === 'unknown'
-      ? '没读清纸卡。请拍全带二维码的纸卡（不超过 25 MB），或手动勾选。'
+      ? '没读清纸卡。请缩小图片或重拍整卡（建议 1200 万像素，最多 25 MB），也可手动勾选。'
       : result === 'mismatch'
         ? '日期、版次或编号不符。请核对纸卡，或手动勾选。'
         : result);
@@ -572,12 +575,25 @@ function PocketEditor({ sheet, visible, onReview, onStale }: {
         rememberPendingPocketRequestId(cardFingerprint, canonicalMarks, reqId, wm);
       }
       const receipt = await reconcilePocketCard(sheet, canonicalMarks, reqId);
+      const flagged = canonicalMarks.filter(m => m.mark === 'flagged');
+      const notes = Array.isArray(receipt.notesCreated) && receipt.notesCreated.length === flagged.length &&
+        receipt.flaggedCount === flagged.length && new Set(receipt.notesCreated.map(n => n?.id)).size === flagged.length
+        ? flagged.flatMap(({ code, topic }) => {
+          const matches = receipt.notesCreated.filter(n => n?.code === code && n.topic === topic);
+          const note = matches[0];
+          return matches.length === 1 && isUlid(note?.id) && Number.isSafeInteger(note.rev) && note.rev > 0
+            ? [{ id: note.id, label: `${code} · ${topic} · 待复盘笔记` }] : [];
+        }) : [];
+      const ack = receipt.acknowledgment;
+      if (receipt.stabilizedCount > 0 && ack && isUlid(ack.id) && Number.isSafeInteger(ack.rev) && ack.rev > 0 &&
+        !notes.some(n => n.id === ack.id)) notes.push({ id: ack.id, label: '已看完汇总' });
       forgetPendingPocketRequestId(cardFingerprint, canonicalMarks, reqId);
       if (!mounted.current) return;
       discardPhoto();
       setMarks([]);
       setSaveStatus({
         phase: 'saved',
+        notes,
         message: receipt.summary || `已保存，稳了 ${receipt.stabilizedCount} 项，待复盘 ${receipt.flaggedCount} 项。`,
       });
     } catch (error) {
@@ -723,6 +739,12 @@ function PocketEditor({ sheet, visible, onReview, onStale }: {
           className="tv2-muted"
         >
           {saveStatus.message}
+          {saveStatus.notes?.map(note => (
+            <a key={note.id} className="tonal-button" href={'/notes?id=' + encodeURIComponent(note.id)}
+              target="_blank" rel="noopener" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+              {note.label}（新标签页）
+            </a>
+          ))}
         </p>
       ) : matchingPendingId ? (
         <p role="status" data-save-state="uncertain" className="tv2-muted">

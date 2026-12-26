@@ -9,7 +9,7 @@ import { reconcileReports, sendEncounter, type EncounterPayload } from './encoun
 import { synchronizeQueue } from '../offline/offline-outbox';
 import { fetchMemorizeSession, type CompressionReceiptView, type MemorizeOutcome, type SessionCard } from './api';
 import {
-  advanceQueue, collectRevisitKeys, deserializeSessionSnapshot, markHint, memorizeSessionSnapshotKey,
+  advanceQueue, collectRevisitKeys, deserializeSessionSnapshot, markHint, memorizeSessionSnapshotKey, reduceConfirmedReview,
   reconcilePendingTask, resolveMemorizeStoppingLine, resolveTask, resumeSession, serializeSessionSnapshot,
   type DeserializedSession,
 } from './session-model';
@@ -225,13 +225,20 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
     chain.current = chain.current.then(async () => {
       const result = await sendEncounter({ id, payload, snapshotKey, deletionWatermark });
       if (active !== sessionId.current || deletionWatermark !== observedDeletionWatermark()) return;
-      if (result?.compressionReceipt || result?.compressionFallback) {
-        setCompressionReceipt(result.compressionReceipt);
-        setCompressionFallback(result.compressionFallback?.fallbackReason);
-      }
+      if (!result || result.converged || result.key !== payload.key || result.requestId !== id) return;
+      if (!payload.dripId || result.dripId !== payload.dripId || result.conceptId !== payload.conceptId) return;
+      const current = stateRef.current;
+      if (current.done || current.cards[0]?.key !== payload.key || !current.cards[0].compressionTargets) return;
+      if (result.compressionFallback) setCompressionFallback(result.compressionFallback.fallbackReason);
+      if (!result.compressionCandidates || payload.signal.hintUsed || payload.signal.outcome !== 'correct') return;
+      const reduced = reduceConfirmedReview(current, id, result.compressionCandidates);
+      if (!reduced) return;
+      setCompressionReceipt(reduced.receipt);
+      setState(reduced.next);
+      saveSnapshot(reduced.next);
     });
     return { id, status: 'sending' };
-  }, [snapshotKey]);
+  }, [snapshotKey, saveSnapshot, setState]);
 
   const reconcile = useCallback(async () => {
     const reports = stateRef.current.reports;
@@ -404,6 +411,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
         if (generation.current !== observedDeletionWatermark()) return expireSession();
         const page = pageRequests(snapshotKey, generation.current);
         if (page && page.day !== next.day) clearPageRequests();
+        setCompressionReceipt(next.compressionReceipt);
         apply(next);
       } catch (error) {
         if (ctrl.signal.aborted) return;

@@ -105,7 +105,7 @@ async function readMemoryNetwork({
   snap: FlowGraphSnapshot;
   mastery: ReadonlyMap<string, { status: string; independentCount: number }>;
   weaknessConceptIds: readonly string[];
-  overview: Pick<MemoryOverviewResponse, 'stickyDirectives' | 'hypotheses' | 'conceptProfiles'>;
+  overview: Pick<MemoryOverviewResponse, 'stickyDirectives' | 'hypotheses' | 'conceptProfiles' | 'categories'>;
   recoveryRhythms: RecoveryRhythms;
   readStorage: OverviewReader;
   mayReadForTeaching: (id: string) => Promise<boolean>;
@@ -162,10 +162,11 @@ async function readMemoryNetwork({
     const rhythm = recoveryRhythms.get(signal.id);
     const attempts = rhythm ? rhythm.attempts.map(({ observation, ordinal }) => ({
       ordinal, verdict: observation.outcome, occurredAt: observation.occurredAt,
+      ...(observation.itemId && { itemId: observation.itemId }),
       ...(observation.errorStage ? { errorStage: observation.errorStage } : {}),
       ...(observation.href ? { href: observation.href } : {}),
     })) : signal.recentAttempts.slice(0, 4).reverse().map((a, idx) => ({
-      ordinal: idx + 1,
+      ordinal: idx + 1, itemId: a.itemId,
       verdict: (a.verdict === 'correct' || a.verdict === 'incorrect' || a.verdict === 'partial' ? a.verdict : 'unknown') as Verdict,
       occurredAt: a.occurredAt,
       ...(a.errorStage ? { errorStage: a.errorStage } : {}),
@@ -210,10 +211,19 @@ async function readMemoryNetwork({
     goal.state === 'set' && goal.status === 'active' && goal.text != null && goal.witness
       ? [{ source: 'goal', id: goal.witness.id, rev: goal.witness.rev, text: goal.text }]
       : [];
-  for (const item of overview.stickyDirectives) {
+  const history = [
+    ...overview.categories.preference.filter(item => item.origin === 'onboarding'),
+    ...overview.categories.refusal.filter(item => item.expired && item.refusal?.reopen_condition.kind === 'at'),
+  ];
+  for (const item of [...overview.stickyDirectives, ...history]) {
     if (item.category !== 'refusal' && item.category !== 'preference') continue;
+    const reopen = item.refusal?.reopen_condition;
     directives.push({
       id: item.id, rev: item.rev, accessEpoch: item.accessEpoch, kind: item.category, text: item.text, held: held.has(item.id),
+      origin: item.origin, mayTeach: item.mayTeach, expired: item.expired,
+      ...(item.generatedOn && { generatedOn: item.generatedOn }),
+      ...(item.feedback && { feedback: item.feedback }),
+      ...(reopen?.kind === 'at' && { reopenAt: reopen.at }),
       ...(item.actions.correct ? { correct: item.actions.correct } : {}),
       ...(item.actions.forget ? { forget: item.actions.forget } : {}),
     });

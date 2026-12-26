@@ -3,6 +3,7 @@ import { mapDollarMath, splitMathExcerpt } from '@mangekyo/presentation-runtime/
 import { compareId, DAY_MS } from './mastery.ts';
 
 export type MirrorPastWitness = {
+  readonly questionKey?: string;
   readonly workRefId: string;
   readonly conceptId: string;
   readonly conceptTitle: string;
@@ -12,6 +13,7 @@ export type MirrorPastWitness = {
   readonly href?: string;
 };
 export type MirrorPresentWitness = {
+  readonly questionKey?: string;
   readonly workRefId: string;
   readonly conceptId: string;
   readonly occurredAt: string;
@@ -20,6 +22,7 @@ export type MirrorPresentWitness = {
   readonly href?: string;
 };
 export type QuietMasteryMirrorCard = {
+  readonly comparison: 'same_question' | 'different_questions' | 'same_concept';
   readonly id: string;
   readonly conceptId: string;
   readonly conceptTitle: string;
@@ -90,6 +93,11 @@ function earliestByConcept(previous: readonly MirrorPastWitness[], nowMs: number
 
 function matchWitnesses(previous: readonly MirrorPastWitness[], current: readonly MirrorPresentWitness[], nowMs: number) {
   const earliestPast = earliestByConcept(previous, nowMs);
+  const latestFailure = new Map<string, number>();
+  for (const { occurredAt, conceptId } of previous) {
+    const ms = Date.parse(occurredAt);
+    if (ms <= nowMs) latestFailure.set(conceptId, Math.max(ms, latestFailure.get(conceptId) ?? -Infinity));
+  }
   let reason: Extract<MasteryMirrorResult, { status: 'no_eligible_pair' }>['reason'] = 'missing_witness';
   let best: {
     past: MirrorPastWitness; present: MirrorPresentWitness; presentMs: number; spanMs: number;
@@ -103,6 +111,7 @@ function matchWitnesses(previous: readonly MirrorPastWitness[], current: readonl
     reason = 'gap_too_short';
     const presentMs = Date.parse(present.occurredAt);
     const independentStepExcerpt = sanitizeMirrorExcerpt(present.independentStepExcerpt);
+    if ((latestFailure.get(present.conceptId) ?? -Infinity) >= presentMs) continue;
     const spanMs = presentMs - pastEntry.ms;
     if (!Number.isFinite(presentMs) || presentMs > nowMs || !independentStepExcerpt || spanMs < 14 * DAY_MS) continue;
     if (!best || (presentMs - best.presentMs || spanMs - best.spanMs || compareId(best.present.conceptId, present.conceptId)) > 0) {
@@ -134,10 +143,13 @@ export function projectQuietMasteryMirror(input: {
   const { best, reason } = matchWitnesses(input.pastWitnesses, input.presentWitnesses, nowMs);
   if (!best) return { status: 'no_eligible_pair', reason };
   const { past, present } = best;
-  const weeksAgo = Math.max(2, Math.round(best.spanMs / (7 * DAY_MS)));
+  const weeksAgo = Math.floor((nowMs - Date.parse(past.occurredAt)) / (7 * DAY_MS));
   return {
     status: 'ready',
     card: {
+      comparison: past.questionKey && past.questionKey === present.questionKey ? 'same_question'
+        : past.questionKey?.startsWith('source:') && present.questionKey?.startsWith('source:') ? 'different_questions'
+        : 'same_concept',
       id: `mirror:${past.conceptId}:${past.workRefId}:${present.workRefId}`,
       conceptId: past.conceptId,
       conceptTitle: sanitizeMirrorText(past.conceptTitle) || past.conceptId,
@@ -182,6 +194,33 @@ export type ThresholdAnthologyEntry = {
 };
 type AnthologyQuarter = { key: string; label: string; entries: ThresholdAnthologyEntry[] };
 export type ThresholdAnthology = { asOf: string; quarters: AnthologyQuarter[]; totalEntries: number };
+
+// 来信只摘取通过 model-competition 清单与原题双重核对的独立作答。
+export function projectBiweeklyLetter(anthology: ThresholdAnthology, lastShownAt?: string) {
+  const now = Date.parse(anthology.asOf);
+  const last = lastShownAt === undefined ? -Infinity : Date.parse(lastShownAt);
+  if (!Number.isFinite(now) || !(now - last >= 14 * DAY_MS)) return;
+  for (const { entries } of anthology.quarters) {
+    for (const { id, conceptTitle, past, present } of entries) {
+      const at = Date.parse(present.occurredAt);
+      if (present.kind !== 'inhibited_under_load' || !past.href || !present.href || past.href === present.href ||
+          !(at > last && at <= now && now - at <= 14 * DAY_MS && at - Date.parse(past.occurredAt) >= 7 * DAY_MS)) continue;
+      const title = quietLetterText(conceptTitle);
+      if (!title) continue;
+      return {
+        id, past: past.href, present: present.href,
+        first: `「${title}」曾经卡住你的地方，这次在高负荷下独立答对了。`,
+      };
+    }
+  }
+  return undefined;
+}
+
+export function quietLetterText(value: string) {
+  const clean = sanitizeMirrorText(value).replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '').trim();
+  return clean.length <= 36 ? clean : `${Array.from(clean).slice(0, 18).join('')}…`;
+}
+
 export type AnthologyInput = {
   readonly pastWitnesses: readonly AnthologyPastWitness[];
   readonly presentWitnesses: readonly AnthologyPresentWitness[];

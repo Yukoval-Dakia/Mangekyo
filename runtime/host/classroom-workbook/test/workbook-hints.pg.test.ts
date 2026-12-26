@@ -46,7 +46,7 @@ studioPgTest('MAN-222 题库卷按当前修订和题项逐阶交付提示，提�
   expect(await request('solution')).toMatchObject({ recorded: true, text: hints.l3 });
   const submitted = await wb.submit(paper.id, { requestId: 'hint-submit', answers: { [itemId]: '1' } });
   expect(submitted).toMatchObject({ hintLadders: { [itemId]: { l2: hints.l2, solution: hints.l3 } } });
-  expectNoLeaks((submitted as { masterFirst30s?: unknown }).masterFirst30s, [hints.l3]);
+  expect(submitted).not.toHaveProperty('masterFirst30s');
   for (const mut of [{ purpose: ['storage'] }, { retract: true }]) {
     await mutateFactAccess(db, draft, mut);
     expectNoLeaks(await wb.get(paper.id), ['机密']);

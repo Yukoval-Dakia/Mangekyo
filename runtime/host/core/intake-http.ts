@@ -83,7 +83,7 @@ export function parseMultipartIntakeForm(form: FormData, hasPapers: boolean, all
   const watermark = submittedWatermark({ deletionWatermark: field('deletionWatermark') });
   const intent = field('intent');
   const baseFields = {
-    ...(intent === 'exam-return' && { examReturn: true as const }),
+    ...(intent === 'exam-return' && { examReturn: true as const, examReturnedAt: field('examReturnedAt') }),
     deletionWatermark: watermark, requestId: field('requestId'), title: field('title'), learnerNote: field('learnerNote'),
     extraction: field('extraction'), purposePreset: field('purposePreset'), expiresAt: field('expiresAt'),
   };

@@ -32,13 +32,21 @@ import {
   projectDiagnosisRetention,
 } from '@mangekyo/module-learner/views/diagnosis-slice';
 import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
+import {
+  effectiveMisconceptionPatternPurposes, resolveMisconceptionPattern,
+} from '@mangekyo/module-learner/views/misconception-pattern';
+import { forecastType } from '@mangekyo/module-learner/views/retention';
+import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
+import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { purpose, teachingRead } from '../core/index.ts';
-import { createKnowledgeGraphAccess, resolveSource } from '../knowledge/source-read.ts';
-import { readAuthorizedRetention } from '../knowledge/learner-radar.ts';
-import { readWorkspaceAttemptAssessments } from '../knowledge/workspace-read.ts';
+import { createKnowledgeGraphAccess, openWorkbookQuestionSources, resolveSource, scopedKnowledgeEdges } from '../knowledge/source-read.ts';
+import { studioWorkbookEvidence } from '../knowledge/posttest-reads.ts';
+import { readAuthorizedRetention, readRetentionBasis, type RetentionBasis } from '../knowledge/learner-radar.ts';
+import { readWorkspaceAttemptAssessments, workspaceAssessmentBasis } from '../knowledge/workspace-read.ts';
 import { readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 
 export type { StudioDiagnosisAccess as WorkbookDiagnosisAccess };
+type DiagnosisAccess = StudioDiagnosisAccess & { trackRetention?: (basis: RetentionBasis) => void };
 
 const ifAvailable = <T>(run: () => Promise<T>) =>
   run().catch(error => (isWorkbookUnavailable(error) ? undefined : Promise.reject(error)));
@@ -86,30 +94,109 @@ export async function resolveDiagnosisConcepts(
   return { concepts, conceptIds: [...concepts.keys()].sort(), links: [...byTarget.values()] };
 }
 
+async function readDiagnosisCrystals(
+  tx: k.ReadTransaction, access: DiagnosisAccess, held: ReadonlySet<string>,
+  history: ReturnType<typeof projectDiagnosisConceptHistory>, readers: ReturnType<typeof k.snapshotFactReaders>,
+) {
+  const ids = history.state === 'observed' ? history.concepts.map(c => c.conceptId) : history.conceptIds;
+  if (!ids.length) return [];
+  const { items } = await readMisconceptions(tx, access.maySend, ids, { held, scopeRootsToConcepts: true });
+  const use = access.purpose ?? purpose;
+  const accepted = [];
+  for (const item of items) {
+    const ref = item.value.patternRef;
+    if (ref) {
+      // A grouping decision depends on the live pattern, even when only the rule is rendered.
+      const basis: Parameters<DiagnosisAccess['track']>[] = [];
+      const facts = readers(use, access.maySend, { onRead: (fact, mode) => basis.push([fact, mode]) });
+      const read = { fact: facts.fact as k.ReadContext['fact'] };
+      const resolved = await resolveMisconceptionPattern(read, ref.id);
+      if (!resolved || resolved.id !== ref.id || resolved.snapshot.ref.rev !== ref.rev ||
+          resolved.pattern.conceptId !== item.value.conceptId) continue;
+      const allowed = await effectiveMisconceptionPatternPurposes(read, item.value.conceptId, resolved.pattern.sourceRefs);
+      if (!allowed.includes(use) || basis.some(([fact]) => held.has(fact.ref.id))) continue;
+      for (const witness of basis) access.track(...witness);
+    }
+    accepted.push(item);
+  }
+  return diagnosisCrystals({ concept_history: history }, accepted, fact => access.track(fact, 'following'));
+}
+
 async function readDiagnosisContext(
   tx: k.ReadTransaction,
   attempt: wb.WorkbookAttempt,
   submitted: k.FactRef,
-  access: StudioDiagnosisAccess,
-): Promise<WorkbookDiagnosisContext> {
+  access: DiagnosisAccess,
+): Promise<WorkbookDiagnosisContext & { crystals: ReturnType<typeof diagnosisCrystals> }> {
   const use = access.purpose ?? purpose;
-  const facts = k.snapshotFactReaders(tx)(use, access.maySend, { onRead: (fact, mode) => access.track(fact, mode) });
-  const reader = { ...k.createCommandReadContext(tx, use), fact: facts.fact as k.ReadContext['fact'] };
+  // Discovery shares the snapshot and recipient checks, but cannot add unrelated candidates to a turn.
+  const readers = k.snapshotFactReaders(tx);
+  const facts = readers(use, access.maySend);
+  const reader = { ...k.createCommandReadContext(tx, use), ...facts, fact: facts.fact as k.ReadContext['fact'] };
+  const graphAccess = createKnowledgeGraphAccess(tx, reader, use);
+  const held = await graphAccess.readHolds();
+  const sourceAccess = { ...access, held, recipient: 'workspace', exactReadModes: true, trackAssetBasis: true } as const;
+  const openEdge = scopedKnowledgeEdges(tx, sourceAccess, readers);
+  const tracked = readers(use, access.maySend, { onRead: (fact, mode) => access.track(fact, mode) });
+  const controlled = studioWorkbookEvidence(use, access.maySend, undefined, held);
+  const verifyLink = async (id: string, rev: number) => {
+    const edge = await openEdge(id);
+    if (!edge || edge.value.rev !== rev) return false;
+    for (const w of edge.opened) access.track(...w);
+    return true;
+  };
   const verifyEvidence = (refs: ConceptEvidenceRow['basisRefs']) => k.readAvailable(async () => {
-    for (const ref of refs) await reader.fact(k.factId(ref.id), { mode: 'pinned', rev: ref.rev as k.Revision });
+    for (const ref of refs) {
+      if (held.has(ref.id)) return false;
+      if (ref.type === knowledgeEdgeType) {
+        if (!await verifyLink(ref.id, ref.rev)) return false;
+        continue;
+      }
+      const fact = await tracked.fact(ref.id, { mode: 'following' });
+      if (fact.ref.rev !== ref.rev || fact.type !== ref.type) return false;
+    }
     return true;
   });
-  const image = await k.readAvailable(() => diagnosisImageCrop(tx, reader, attempt, access)) ?? noImage;
-  const unknown = { imageCrop: image, conceptHistory: noLinks, mastery: noLinks, retention: noLinks };
+  const imageRead = { ...reader, fact: tracked.fact as k.ReadContext['fact'] };
+  const image = await k.readAvailable(() => diagnosisImageCrop(tx, imageRead, attempt, access)) ?? noImage;
+  const unknown = { imageCrop: image, conceptHistory: noLinks, mastery: noLinks, retention: noLinks, crystals: [] };
   try {
-    const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, reader, use, undefined, facts.preloadFollowing));
+    const graph = await readAuthorizedKnowledgeGraph(tx, graphAccess);
     const { concepts, conceptIds, links } = await resolveDiagnosisConcepts(tx, use, reader, graph, attempt.paper.questions);
     if (!conceptIds.length) return unknown;
-    const evidence = await readConceptAttemptEvidence(tx, reader, links, k.isFactUnavailable, { purpose: use });
+    for (const id of conceptIds) {
+      if (!await resolveSource(tx, id, sourceAccess)) return unknown;
+    }
+    const match = matchConceptLinks(reader, links, k.isFactUnavailable, use === 'storage' ? tx : undefined);
+    for (const item of attempt.paper.questions) {
+      for (const { edgeRef } of await match(item.sourceQuestionRef, 'all')) {
+        if (!await verifyLink(edgeRef.id, edgeRef.rev)) return unknown;
+      }
+    }
+    const evidence = await readConceptAttemptEvidence(tx, reader, links, k.isFactUnavailable, {
+      purpose: use, held, concepts: new Set(conceptIds), omitNovelty: true,
+    });
     if (evidence.windowTruncated) return unknown;
     const attempts: ConceptEvidenceRow[] = [];
     for (const row of evidence.attempts) {
-      if (concepts.has(row.conceptId) && await verifyEvidence([row.submission, ...row.basisRefs])) attempts.push(row);
+      if (!concepts.has(row.conceptId)) continue;
+      if (!await verifyEvidence([row.submission, ...row.basisRefs])) return unknown;
+      for (const ref of row.helpRefs ?? []) await tracked.fact(ref.id, { mode: 'pinned', rev: ref.rev });
+      if (row.assessment) {
+        const basis = access.trackAssessment && await workspaceAssessmentBasis(
+          tx, { ...row.assessment, kind: 'slot', mode: 'following' }, access.maySend, use, held,
+        );
+        if (!basis) return unknown;
+        access.trackAssessment?.(basis);
+      }
+      if (row.submission.id !== submitted.id && row.evidenceKind !== 'correction') {
+        const fact = await reader.fact(row.submission.id, { mode: 'following' });
+        if (fact.type === posttestSubmissionType) {
+          if (!await controlled.openControlledSubmission(tx, tracked, wb.workbookAttempt(fact.value), row.recordedTick))
+            return unknown;
+        } else if (!await openWorkbookQuestionSources(tx, fact, sourceAccess, row.itemId)) return unknown;
+      }
+      attempts.push(row);
     }
     const conceptHistory = projectDiagnosisConceptHistory(conceptIds, concepts, attempts);
     const independentItems = new Set<string>();
@@ -118,15 +205,30 @@ async function readDiagnosisContext(
           row.itemId && !evidence.incompleteConceptIds.has(row.conceptId) && independentObservation(row))
         independentItems.add(row.itemId);
     }
-    const retentionRows = await readAuthorizedRetention(tx, { callerPurpose: use, maySend: access.maySend }, async fact => {
-      if (!access.maySend(fact)) return false;
-      access.track(fact, 'following');
-      return true;
-    });
-    const signals = filterValidDiagnosisSignals(
-      conceptForecastSignals(retentionRows.forecasts, links, conceptIds),
-      concepts,
-    );
+    const recipient = { callerPurpose: use, maySend: access.maySend };
+    const signals = [];
+    if (access.trackRetention) {
+      const { forecasts } = await readAuthorizedRetention(tx, recipient);
+      for (const entry of forecasts) {
+        const matching = filterValidDiagnosisSignals(conceptForecastSignals([entry], links, conceptIds), concepts);
+        if (!matching.length || entry.facts.some(({ fact }) => held.has(fact.ref.id))) continue;
+        const basis = await readRetentionBasis(tx, {
+          kind: 'slot', slotType: forecastType, slotKey: entry.view.key,
+          derivationId: k.derivationId(entry.view.id), mode: 'following',
+        }, recipient);
+        if (!basis) continue;
+        const target = entry.forecast.input.target;
+        const paper = entry.facts.find(({ fact }) => fact.ref.id === target.paper.id)?.fact;
+        const item = paper && wb.workbookPaper(paper.value).questions.find(q => q.id === target.itemId);
+        for (const link of await match(item?.sourceQuestionRef)) {
+          if (matching.some(s => s.conceptId === link.conceptId) &&
+              !await verifyLink(link.edgeRef.id, link.edgeRef.rev)) return unknown;
+        }
+        access.trackRetention(basis);
+        for (const { fact, input } of entry.facts) access.track(fact, input.mode);
+        signals.push(...matching);
+      }
+    }
     const retention = projectDiagnosisRetention(conceptIds, concepts, signals);
     const masteryValues = projectBatchConceptMastery({
       asOf: new Date().toISOString(),
@@ -145,9 +247,13 @@ async function readDiagnosisContext(
           : { ...identity, status: 'unknown' as const, retrievability: null, independentCount: 0 },
       );
     }
-    return { imageCrop: image, conceptHistory, independentItems, mastery: projectDiagnosisMastery(conceptIds, masteryConcepts), retention };
+    const crystals = await readDiagnosisCrystals(tx, access, held, conceptHistory, readers);
+    return {
+      imageCrop: image, conceptHistory, independentItems, crystals, retention,
+      mastery: projectDiagnosisMastery(conceptIds, masteryConcepts),
+    };
   } catch (error) {
-    if (!k.isFactUnavailable(error)) throw error;
+    if (!k.isFactUnavailable(error) && !isWorkbookUnavailable(error)) throw error;
     return unknown;
   }
 }
@@ -161,15 +267,26 @@ export async function readReleasedAssessment(
 ) {
   const release = attempt.paper.assessmentRelease;
   if (!release) return;
-  const read = k.createAuthorizedFactReader(tx, purpose, access.maySend);
+  const use = access.purpose ?? purpose;
+  const read = k.createAuthorizedFactReader(tx, use, access.maySend);
   return ifAvailable(async () => {
     const [current, paper] = await Promise.all([
       read.fact(submission.ref.id, { mode: 'following' }),
       read.fact(release.releaseRef.id, { mode: 'following' }),
     ]);
     if (current.ref.rev !== submission.ref.rev) return;
-    const result = await readSavedWorkbookAssessment(tx, release.releaseRef, current, paper, cutoff);
+    const result = await readSavedWorkbookAssessment(tx, release.releaseRef, current, paper, cutoff, use, access.maySend);
     if (!result) return;
+    if (access.trackAssessment) {
+      const [row] = await k.readSlotDerivations(tx, { id: result.derivationId, currentOnly: true, limit: 1 });
+      if (!row) return;
+      const basis = await workspaceAssessmentBasis(tx, {
+        slotType: wb.workbookFormalAssessmentType, slotKey: row.slotKey, derivationId: k.derivationId(row.id),
+        kind: 'slot', mode: 'following',
+      }, access.maySend, use);
+      if (!basis) return;
+      access.trackAssessment(basis);
+    }
     access.track(current, 'following');
     access.track(paper, 'following');
     return result;
@@ -178,7 +295,7 @@ export async function readReleasedAssessment(
 
 import { openWorkbookDiagnosisSource } from '../knowledge/workbook-diagnosis-source.ts';
 
-export async function readWorkbookDiagnosis(tx: k.ReadTransaction, reference: string | SourceRefV1, access: StudioDiagnosisAccess) {
+export async function readWorkbookDiagnosis(tx: k.ReadTransaction, reference: string | SourceRefV1, access: DiagnosisAccess) {
   const opened = await openWorkbookDiagnosisSource(tx, reference, access);
   if (!opened) return;
   const { source, submission, basis } = opened;
@@ -186,7 +303,9 @@ export async function readWorkbookDiagnosis(tx: k.ReadTransaction, reference: st
     id: source.id, rev: source.rev, title: source.title, sourceRef: source.sourceRef,
     ...openedSubmission(submission, false),
   };
-  const { attempt, birth, paper, sourceAccess } = basis;
+  const { attempt, birth, paper } = basis;
+  // The source resolver's collection buffer was already drained when it returned the paper.
+  const sourceAccess = { ...basis.sourceAccess, ...access };
   return ifAvailable(async () => {
     const targets = attempt.paper.questions.map(({ id }) => ({
       activityId: paper.id,
@@ -210,6 +329,7 @@ export async function readWorkbookDiagnosis(tx: k.ReadTransaction, reference: st
       ? await readWorkspaceAttemptAssessments(tx, submission, access.maySend, access.trackAssessment, access.track)
       : undefined;
     const formal = await readReleasedAssessment(tx, attempt, submission, access);
+    const context = await readDiagnosisContext(tx, attempt, submission.ref, sourceAccess);
     const diagnosis = workbookDiagnosisView(
       source,
       attempt,
@@ -218,13 +338,8 @@ export async function readWorkbookDiagnosis(tx: k.ReadTransaction, reference: st
       reviewed?.assessments ?? [],
       formalDiagnosisSummary(formal, attempt.paper, reviewed?.appeals),
       workbookAttemptView(submission.ref.id, attempt, [], formal?.result, reviewed?.appeals).feedback,
-      await readDiagnosisContext(tx, attempt, submission.ref, sourceAccess),
+      context,
     );
-    return (
-      diagnosis && {
-        ...diagnosis,
-        mistake_crystals: diagnosisCrystals(diagnosis, (await readMisconceptions(tx, access.maySend)).items),
-      }
-    );
+    return diagnosis && { ...diagnosis, mistake_crystals: context.crystals };
   });
 }

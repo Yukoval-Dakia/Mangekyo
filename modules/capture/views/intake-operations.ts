@@ -34,6 +34,7 @@ type IntakePrivacyInput = { readonly purposePreset?: unknown; readonly expiresAt
 type PageFileInput<B extends Uint8Array = Uint8Array> = { readonly filename?: unknown; readonly declaredType?: unknown; readonly bytes: B };
 type CaptureCommon = IntakePrivacyInput & {
   readonly examReturn?: true;
+  readonly examReturnedAt?: string | undefined;
   readonly requestId: unknown; readonly title?: unknown; readonly learnerNote?: unknown;
   readonly extraction?: unknown;
 };
@@ -156,7 +157,8 @@ function prepareCaptureMeta(
     : validateIntakeValue(() => learnerNoteText(input.learnerNote), '学习者备注无效。');
   validateIntakeValue(() => materialFact.schema.parse({ title, text: '原件' }), invalidTitle);
   const materialId = factId(stableId('intake-material', requestId));
-  return { ...compact({ requestId, materialId, title, learnerNote, examReturn: input.examReturn }), ...privacy };
+  const { examReturn, examReturnedAt } = input;
+  return { ...compact({ requestId, materialId, title, learnerNote, examReturn, examReturnedAt }), ...privacy };
 }
 export function prepareIntakeLink(input: IntakeCaptureInput, recordedAt: string) {
   const { purposePreset } = parseIntakePrivacy(input);

@@ -41,6 +41,32 @@ const mkReadContext = (
   return 'cursorError' in packet && packet.cursorError ? { cursorError: packet.cursorError } : packet.bundle;
 };
 
+type SearchHit = { id: string };
+type SearchPage = {
+  results: SearchHit[]; edges?: SearchHit[]; truncated: boolean; incomplete: boolean; nextCursor?: string;
+};
+
+async function searchPages(tools: ReturnType<typeof openTools>, args: Record<string, unknown>, limit: number) {
+  const pages: SearchPage[] = [];
+  let cursor: string | undefined;
+  for (let step = 1; step <= limit; step++) {
+    const res = await execTool(tools, 'search_learning', { ...args, ...(cursor && { cursor }) }, step);
+    expect(res.ok).toBe(true);
+    const page = res.data as SearchPage;
+    pages.push(page);
+    expect(page.incomplete).toBe(page.truncated);
+    cursor = page.nextCursor;
+    if (!cursor) break;
+  }
+  return pages;
+}
+
+function uniqueIds(rows: SearchHit[]) {
+  const ids = new Set(rows.map(row => row.id));
+  expect(ids.size).toBe(rows.length);
+  return ids;
+}
+
 studioPgTest('MAN-633 B1 workspace-search breaks 256 cap and fails closed on adversarial cursors', async db => {
   const ids = Array.from({ length: 265 }, (_, i) => stableId('b1-ws-item', String(i)));
   const privateId = stableId('b1-ws-private');
@@ -55,27 +81,11 @@ studioPgTest('MAN-633 B1 workspace-search breaks 256 cap and fails closed on adv
   const tools = openTools(db, stableId('b1-ws-turn'));
   const search = (args: Record<string, unknown>, step: number) => execTool(tools, 'search_learning', args, step);
   const b1Args = (cursor?: string) => ({ kind: 'concept', tags: ['b1'], pageSize: 20, ...(cursor ? { cursor } : {}) });
-  const seen = new Set<string>();
-  let cursor: string | undefined;
-  let firstCursor: string | undefined;
-  let pages = 0;
-  for (let step = 1; step <= 20; step += 1) {
-    const res = await search(b1Args(cursor), step);
-    expect(res.ok).toBe(true);
-    const data = res.data as {
-      results: { id: string }[]; truncated: boolean; incomplete: boolean; nextCursor?: string;
-    };
-    for (const hit of data.results) {
-      expect(seen.has(hit.id)).toBe(false);
-      seen.add(hit.id);
-    }
-    pages += 1;
-    if (!firstCursor && data.nextCursor) firstCursor = data.nextCursor;
-    expect([data.truncated, data.incomplete]).toEqual([Boolean(data.nextCursor), Boolean(data.nextCursor)]);
-    if (!data.nextCursor) break;
-    cursor = data.nextCursor;
-  }
-  expect([pages >= 14, seen.size, seen.has(privateId), Boolean(firstCursor)]).toEqual([true, 265, false, true]);
+  const pages = await searchPages(tools, b1Args(), 20);
+  const firstCursor = pages[0]!.nextCursor;
+  const seen = uniqueIds(pages.flatMap(page => page.results));
+  for (const page of pages) expect(page.truncated).toBe(Boolean(page.nextCursor));
+  expect([pages.length >= 14, seen.size, seen.has(privateId), Boolean(firstCursor)]).toEqual([true, 265, false, true]);
 
   for (const [step, args, code] of [
     [30, { kind: 'concept', pageSize: 21 }, 'invalid_args'],
@@ -135,31 +145,10 @@ studioPgTest('MAN-633 B1 knowledge-traversal & SDK kg_prereqs paginate past 64 e
   });
 
   const tools = openTools(db, stableId('b1-kg-turn'));
-  const seenEdges = new Set<string>();
-  const seenNodes = new Set<string>();
-  let cursor: string | undefined;
-  let firstCursor: string | undefined;
-  for (let step = 1; step <= 12; step += 1) {
-    const res = await execTool(tools, 'search_learning', {
-      conceptId: rootId, hops: 1, direction: 'outbound', ...(cursor ? { cursor } : {}),
-    }, step);
-    expect(res.ok).toBe(true);
-    const data = res.data as {
-      results: { id: string }[]; edges: { id: string }[]; truncated: boolean; incomplete: boolean; nextCursor?: string;
-    };
-    for (const e of data.edges) {
-      expect(seenEdges.has(e.id)).toBe(false);
-      seenEdges.add(e.id);
-    }
-    for (const n of data.results) {
-      expect(seenNodes.has(n.id)).toBe(false);
-      seenNodes.add(n.id);
-    }
-    if (!firstCursor && data.nextCursor) firstCursor = data.nextCursor;
-    expect(data.incomplete).toBe(data.truncated);
-    if (!data.nextCursor) break;
-    cursor = data.nextCursor;
-  }
+  const pages = await searchPages(tools, { conceptId: rootId, hops: 1, direction: 'outbound' }, 12);
+  const firstCursor = pages[0]!.nextCursor;
+  const seenEdges = uniqueIds(pages.flatMap(page => page.edges!));
+  const seenNodes = uniqueIds(pages.flatMap(page => page.results));
   expect([
     seenEdges.size, seenNodes.has(privTarget), seenEdges.has(stableId('b1-kg-priv-edge')),
     await execTool(
@@ -169,24 +158,23 @@ studioPgTest('MAN-633 B1 knowledge-traversal & SDK kg_prereqs paginate past 64 e
 
   const sdkSeen = new Set<string>();
   await db.snapshot({ learner }, async tx => {
-    let sdkCursor: string | undefined;
     const access = {
       maySend, track() {}, trackRetention() {}, known: () => true, turn: stableId('b1-sdk-kg'), trackNegative() {},
     };
+    const prereqs = (cursor?: string) => readLearningSdk(tx, {
+      method: 'kg_prereqs', args: { kc_id: rootId, depth: 1, ...(cursor && { cursor }) },
+    }, access, new Date().toISOString(), '10' as Tick);
+    let sdkCursor: string | undefined;
     for (let i = 0; i < 12; i += 1) {
-      const res = await readLearningSdk(tx, {
-        method: 'kg_prereqs', args: { kc_id: rootId, depth: 1, ...(sdkCursor ? { cursor: sdkCursor } : {}) },
-      }, access, new Date().toISOString(), '10' as Tick);
+      const res = await prereqs(sdkCursor);
       expect('value' in res).toBe(true);
       if (!('value' in res)) break;
-      const val = res.value as { successors: { id: string }[]; nextCursor?: string };
+      const val = res.value as { successors: SearchHit[]; nextCursor?: string };
       for (const item of val.successors) sdkSeen.add(item.id);
       if (!val.nextCursor) break;
       sdkCursor = val.nextCursor;
     }
-    expect(await readLearningSdk(tx, {
-      method: 'kg_prereqs', args: { kc_id: rootId, depth: 1, cursor: firstCursor! },
-    }, access, new Date().toISOString(), '10' as Tick)).toMatchObject({ ok: false, code: 'basis_stale' });
+    await expect(prereqs(firstCursor)).resolves.toMatchObject({ ok: false, code: 'basis_stale' });
   });
   expect(sdkSeen.size).toBe(68);
 });
@@ -226,14 +214,7 @@ studioPgTest('MAN-633 B1 companion-inventory breaks 32/45d cap and rejects heuri
     ]);
   });
 
-  type InvPage = {
-    results: { id: string }[];
-    truncated: boolean;
-    incomplete: boolean;
-    hasOlderWindow?: boolean;
-    nextCursor?: string;
-    window: { kind: string };
-  };
+  type InvPage = SearchPage & { hasOlderWindow?: boolean; window: { kind: string } };
   const tools = openTools(db, stableId('b1-inv-turn'));
   const inv = (args: Record<string, unknown>, step: number) => execTool(tools, 'search_learning', args, step);
   const d1 = (await inv({ subject: '数学' }, 1)).data as InvPage;
@@ -358,12 +339,17 @@ studioPgTest('MAN-633 B1 long-paper trajectory, submission catalog & cross-versi
   };
   const disc = (step: number, extra: Record<string, unknown> = {}) =>
     execTool(tools, 'read_context', { intent: 'history', ...extra }, step);
-  const b1 = (await disc(5, { section: 'discussion' })).data as DiscBundle;
-  const b2 = (await disc(6, { section: 'discussion', cursor: b1.nextCursor })).data as DiscBundle;
-  const allDisc = [...(b1.data.chronicle ?? []), ...(b2.data.chronicle ?? [])];
+  const historyPages = async (step: number, section: Record<string, unknown> = {}) => {
+    const first = (await disc(step, section)).data as DiscBundle;
+    expect(first.nextCursor).toBeTruthy();
+    const second = (await disc(step + 1, { ...section, cursor: first.nextCursor })).data as DiscBundle;
+    const rows = [...(first.data.chronicle ?? []), ...(second.data.chronicle ?? [])];
+    return { first, second, rows };
+  };
+  const discussion = { section: 'discussion' };
+  const { first: b1, second: b2, rows: allDisc } = await historyPages(5, discussion);
   const hist = allDisc.filter(d => d.objectRev === 1);
-  const h1 = (await disc(7)).data as DiscBundle;
-  const h2 = (await disc(8, { cursor: h1.nextCursor })).data as DiscBundle;
+  const { second: h2 } = await historyPages(7);
   expect([
     b1.data.chronicle?.length, b1.truncated, Boolean(b1.nextCursor), b2.data.chronicle?.length, b2.truncated,
     new Set(allDisc.map(d => d.id)).size, allDisc.some(d => d.id === turnOnlyId || d.id === privTurnId),
@@ -372,12 +358,8 @@ studioPgTest('MAN-633 B1 long-paper trajectory, submission catalog & cross-versi
   ]).toEqual([6, true, true, 2, false, 8, false, 4, true, undefined, 2, true]);
 
   await seedStudioFacts(db, [holdSeed(stableId('b1-disc-hold'), priorTurns[0]!)]);
-  expect(await disc(9, { section: 'discussion', cursor: b1.nextCursor }))
-    .toMatchObject({ ok: false, code: 'basis_stale' });
-  const f1 = (await disc(10, { section: 'discussion' })).data as DiscBundle;
-  const f2 = f1.nextCursor ? (await disc(11, { section: 'discussion', cursor: f1.nextCursor })).data as DiscBundle
-    : undefined;
-  const visibleIds = [...(f1.data.chronicle ?? []), ...(f2?.data.chronicle ?? [])].map(d => d.id);
+  expect(await disc(9, { ...discussion, cursor: b1.nextCursor })).toMatchObject({ ok: false, code: 'basis_stale' });
+  const visibleIds = (await historyPages(10, discussion)).rows.map(d => d.id);
   expect([visibleIds.length, visibleIds.includes(priorTurns[0]!)]).toEqual([7, false]);
 });
 
@@ -409,6 +391,13 @@ studioPgTest('MAN-633 B1 full domain coverage & zero cross-surface unauthorized 
     itemId: 'q1', requestId: 'takeaway-req-1', savedAt: now,
   };
   const cWitness = { id: factId(conceptId), rev: 1, accessEpoch: '0' as Tick };
+  const evaluation = (verdict: string, note: string) => ({
+    paperId, attemptId, itemId: 'q1', verdict, note,
+    attemptRef: { id: attemptId, rev: 1, accessEpoch: '0' }, recordedAt: now,
+  });
+  const dogEar = (text: string) => ({
+    text, scope: { activity: textbookDogEarActivity, context: pageId, subject: 'blk-1' },
+  });
 
   await seedStudioFacts(db, [
     [conceptId, 'content.asset', conceptBlock('二次函数顶点', '配方法'), ['teaching']],
@@ -437,20 +426,10 @@ studioPgTest('MAN-633 B1 full domain coverage & zero cross-surface unauthorized 
         { kind: 'feel_solid_verify', conceptId, declaredAt: now, note: '配方法已熟练掌握' }, ['teaching']],
       [privRebId, 'learner.cognitiveRebuttal',
         { kind: 'execution_slip', conceptId, declaredAt: now, note: '未授权反驳密文' }, ['storage']],
-      [selfEvalId, 'learner.workbookSelfEvaluation', {
-        paperId, attemptId, itemId: 'q1', verdict: 'partial', note: '公式记得但符号错',
-        attemptRef: { id: attemptId, rev: 1, accessEpoch: '0' }, recordedAt: now,
-      }, ['teaching']],
-      [privSelfEvalId, 'learner.workbookSelfEvaluation', {
-        paperId, attemptId, itemId: 'q1', verdict: 'need_help', note: '私密自评密文',
-        attemptRef: { id: attemptId, rev: 1, accessEpoch: '0' }, recordedAt: now,
-      }, ['storage']],
-      [dogEarId, 'learner.preference', {
-        text: '顶点式配方法要重点看', scope: { activity: textbookDogEarActivity, context: pageId, subject: 'blk-1' },
-      }, ['teaching']],
-      [privDogEarId, 'learner.preference', {
-        text: '未授权折角密文', scope: { activity: textbookDogEarActivity, context: pageId, subject: 'blk-1' },
-      }, ['storage']],
+      [selfEvalId, 'learner.workbookSelfEvaluation', evaluation('partial', '公式记得但符号错'), ['teaching']],
+      [privSelfEvalId, 'learner.workbookSelfEvaluation', evaluation('need_help', '私密自评密文'), ['storage']],
+      [dogEarId, 'learner.preference', dogEar('顶点式配方法要重点看'), ['teaching']],
+      [privDogEarId, 'learner.preference', dogEar('未授权折角密文'), ['storage']],
       [enc1Id, 'learner.vocabEncounter', mkEnc('2026-10-10T09:00:00.000Z'), ['teaching']],
       [enc2Id, 'learner.vocabEncounter', mkEnc('2026-10-10T09:05:00.000Z'), ['teaching']],
       [curiosityEncId, 'learner.vocabEncounter', {
@@ -564,6 +543,17 @@ studioPgTest('MAN-633 B1 full domain coverage & zero cross-surface unauthorized 
       'plan-input', 'plan-turn', 'plan-room', 'bank-q', 'sub', 'ref-turn', 'ref-room', 'sub-turn', 'sub-room',
     ], k => stableId(`b1-s2-${k}`));
   const planDerivId = derivationId(stableId('b1-s2-plan-deriv'));
+  type HandoutRef = { questionRef: object } | { submissionRef: object };
+  const questionRoom = (turnId: string, topic: string, reference: HandoutRef) => ({
+    version: 2, topic, minutes: 15, sessionId: turnId, status: 'active', lastTurnId: turnId, plans: [],
+    steps: [{ id: 'q1', title: '例题', status: 'presented', turnId }],
+    handout: {
+      version: 2, rev: 1, blocks: [{
+        id: 'q1', kind: 'question', title: '例题', status: 'submissionRef' in reference ? 'answered' : 'presented',
+        ...reference, snapshot: { prompt: '1+1=?', kind: 'short-answer' },
+      }],
+    },
+  });
   await lockedWrite(db, async (tx, tick) => {
     await seedFactRows(tx, tick, [
       [planInputId, 'content.asset', conceptBlock('受限输入概念', '输入'), ['teaching']],
@@ -575,34 +565,17 @@ studioPgTest('MAN-633 B1 full domain coverage & zero cross-surface unauthorized 
       }, ['teaching']],
       [refQId, 'content.asset', { kind: 'question', title: '题库原题', blocks: textBlk('b1', '1+1=?') }, ['teaching']],
       [refRoomTurn, 'activity.studyTurn', roomTurn(refRoomTurn), ['teaching']],
-      [refRoomId, 'activity.classroom', {
-        version: 2, topic: '带题库引用课堂', minutes: 15, sessionId: refRoomTurn, status: 'active',
-        lastTurnId: refRoomTurn, plans: [],
-        steps: [{ id: 'q1', title: '例题', status: 'presented', turnId: refRoomTurn }],
-        handout: {
-          version: 2, rev: 1, blocks: [{
-            id: 'q1', kind: 'question', title: '例题', status: 'presented',
-            questionRef: { id: refQId, rev: 1, source: 'iqdb' },
-            snapshot: { prompt: '1+1=?', kind: 'short-answer' },
-          }],
-        },
-      }, ['teaching']],
+      [refRoomId, 'activity.classroom', questionRoom(refRoomTurn, '带题库引用课堂', {
+        questionRef: { id: refQId, rev: 1, source: 'iqdb' },
+      }), ['teaching']],
       [subRoomTurn, 'activity.studyTurn', roomTurn(subRoomTurn), ['teaching']],
       [refSubId, 'activity.interactiveCheck', {
         checkId: refSubId, sessionId: subRoomTurn, turnId: subRoomTurn, conceptIds: [],
         intent: 'micro_check', promptSummary: '检查', response: { skipped: false }, outcome: 'correct', occurredAt: now,
       }, ['storage', 'teaching']],
-      [subRoomId, 'activity.classroom', {
-        version: 2, topic: '带作答引用课堂', minutes: 15, sessionId: subRoomTurn, status: 'active',
-        lastTurnId: subRoomTurn, plans: [],
-        steps: [{ id: 'q1', title: '例题', status: 'presented', turnId: subRoomTurn }],
-        handout: {
-          version: 2, rev: 1, blocks: [{
-            id: 'q1', kind: 'question', title: '例题', status: 'answered',
-            submissionRef: { id: refSubId, rev: 1 }, snapshot: { prompt: '1+1=?', kind: 'short-answer' },
-          }],
-        },
-      }, ['teaching']],
+      [subRoomId, 'activity.classroom', questionRoom(subRoomTurn, '带作答引用课堂', {
+        submissionRef: { id: refSubId, rev: 1 },
+      }), ['teaching']],
     ]);
     await storeSettledValue(tx, tick, {
       kind: 'publish', previous: null, id: planDerivId, slotType, key: planRoomTurn,
@@ -613,16 +586,17 @@ studioPgTest('MAN-633 B1 full domain coverage & zero cross-surface unauthorized 
       }),
     }, { async onSlotChanged() {} });
   });
-  for (const [i, room] of [planRoomId, refRoomId, subRoomId].entries()) {
-    expect((await execTool(tools, 'open_learning', { refs: room }, 19 + i)).ok).toBe(true);
-  }
+  const checkRooms = async (step: number, accessible: boolean) => {
+    for (const [i, refs] of [planRoomId, refRoomId, subRoomId].entries()) {
+      expect((await execTool(tools, 'open_learning', { refs }, step + i)).ok).toBe(accessible);
+    }
+  };
+  await checkRooms(19, true);
   await seedStudioFacts(db, [
     holdSeed(stableId('b1-s2-hold-input'), planInputId), holdSeed(stableId('b1-s2-hold-sub'), refSubId),
   ]);
   await mutateFactAccess(db, refQId, { purpose: ['storage'], bumpEpoch: true });
-  for (const [i, room] of [planRoomId, refRoomId, subRoomId].entries()) {
-    expect((await execTool(tools, 'open_learning', { refs: room }, 22 + i)).ok).toBe(false);
-  }
+  await checkRooms(22, false);
 
   await seedStudioFacts(db, [[
     stableId('care-pause', learner), 'companion.carePause', { active: true, reason: '休息中', pausedAt: now }, ['storage'],

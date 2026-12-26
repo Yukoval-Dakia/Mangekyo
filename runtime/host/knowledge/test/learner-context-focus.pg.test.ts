@@ -24,7 +24,9 @@ studioPgTest('MAN-475 首轮上下文只收集局部重做已选题位的概念'
     }, ['storage', 'teaching']);
   }));
   for (const [source, prompt] of [[s1, '题一'], [s2, '题二']] as const) {
-    await send('content.saveQuestion', source, { id: source, purpose: 'teaching', asset: simpleQuestionAsset(prompt) });
+    const asset = simpleQuestionAsset(prompt);
+    asset.blocks.push({ id: 'answer', parentId: null, body: { kind: 'text', text: source === s1 ? '1' : '2' } });
+    await send('content.saveQuestion', source, { id: source, purpose: 'teaching', asset });
   }
   await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
     for (const [concept, source] of [[c1, s1], [c2, s2]] as const) {

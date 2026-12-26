@@ -1,7 +1,8 @@
 import {studyObjectBasisDigest} from '@mangekyo/module-activity/views/current-object';
 import { defineCommand, type CommandContext, type FactWrite } from '@mangekyo/kernel';
 import { originalHypothesisObject, matchesBeliefEvidence, saveBeliefCommand } from '../views/belief.ts';
-import { claimRef, ClaimInputError, matchesClaimEvidence } from '../views/claim.ts';
+import { claimRef, ClaimInputError } from '../views/claim.ts';
+import { verifyTurnQuote } from '../views/claim-witness.ts';
 import { matchesAssertionVersion, preservesEvidence } from './memory/assertion-update.ts';
 import { beliefInput } from './memory/belief-input.ts';
 import { writeTurnClaims } from './memory/claims.ts';
@@ -13,8 +14,7 @@ type BeliefData = BeliefAssertion['data'];
 
 async function verifyQuote(ctx: CommandContext, quote: BeliefAssertion['quote']) {
   if (!quote) return;
-  const turn = await ctx.read.fact(quote.id, {mode: 'following'});
-  if (!matchesClaimEvidence(turn, quote, quote.excerpt, quote.start))
+  if (!await verifyTurnQuote(ctx.read, quote))
     throw new ClaimInputError('撤回请求的原话已变更。');
 }
 
@@ -79,7 +79,8 @@ export default defineCommand({
       await verifyObjectBasis(ctx, data);
       await verifySupersedes(ctx, data, supersedes, forgotten);
       await verifyEvidence(ctx, data);
-      writes.push({kind: 'create', id, factType: memoryAssertionType, data, purpose: ['storage', 'teaching']});
+      const saved = quote ? { ...data, belief: { ...data.belief, quote } } : data;
+      writes.push({kind: 'create', id, factType: memoryAssertionType, data: saved, purpose: ['storage', 'teaching']});
     }
     return writes;
   },

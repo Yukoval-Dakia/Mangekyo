@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { matchesQuestionReceipt, type QuestionWriteStatus } from '@mangekyo/teaching/workspace-tools';
 import { providerIdentifier, providerViews, type StoredRoute } from '@mangekyo/teaching/workspace-provider-grants';
 import {
-  commandId, createCommandReadContext, factId, isFactNotFound, isFactReadDenied, mapKernelError,
-  assertDeletionWatermark, isFactUnavailable, readCommandsLog, readFactOrigin,
+  commandId, snapshotFactReaders, factId, isFactNotFound, isFactReadDenied, mapKernelError, readable, readLearnerClock,
+  assertDeletionWatermark, isExternalSourceUnconfirmed, isFactUnavailable, readCommandsLog, readFactOrigin,
   readFactCommandBirth, stableId, type CommandHooks, type Db, type ExternalSourceCheck, type FactId, type FactSnapshot,
   type DbTransaction, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
@@ -11,6 +11,7 @@ import { materialType } from '@mangekyo/module-activity/views/library-values';
 import { sourceRefV1 } from '@mangekyo/module-activity/views/source-values';
 import { studyRecordType } from '@mangekyo/module-activity/views/turn-values';
 import { readFrozenWorkbookRecord } from '@mangekyo/module-activity/views/workbook-bank';
+import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
 import { workbookPresentationType } from '@mangekyo/module-activity/views/workbook-presentation-values';
 import passageAnnotation from '@mangekyo/module-activity/facts/passage-annotation';
@@ -26,19 +27,24 @@ import { intakeFactType, IntakeLearningConflict } from '@mangekyo/module-capture
 import { isInt32Revision, isUlid } from '@mangekyo/module-activity/views/validation';
 import { AssetBasisError, assetType, checkQuestionTeachingSources, parseAsset, questionAsset } from '@mangekyo/module-content/views/asset-contract';
 import { questionStateId, readQuestionState } from '@mangekyo/module-content/views/question-state';
-import { knowledgeEdgeEvidenceType, knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
+import { conceptLinksFromSnap, knowledgeEdgeEvidenceType, knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
+import { projectGraphMastery } from '@mangekyo/module-activity/views/graph-mastery-evidence';
+import type { PythonDeriverHost } from '@mangekyo/python-deriver';
+import { masteryEvaluator } from '../knowledge/mastery-evaluator.ts';
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { isPlainObject, projectWorkspacePreview, ulidFactPattern } from '@mangekyo/module-content/views/workspace-slice';
 import { encodeCursor, WorkspaceCatalogInputError, workspaceCatalogPage, workspaceCatalogQuery } from '../core/activity-requests.ts';
 import {
-  FLOW_DERIVATION_SLOT_TYPES, projectRecordFlow, summarizeRecordFlowForList,
+  FLOW_DERIVATION_SLOT_TYPES, projectRecordFlow, recordFlowAttempts, summarizeRecordFlowForList,
 } from '@mangekyo/module-learner/views/record-flow';
 import goal from '@mangekyo/module-plan/facts/goal';
 import planRule from '@mangekyo/module-plan/facts/rule';
 import organizerTask from '@mangekyo/module-plan/facts/organizer-task';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { isRequestError, requestError } from '../core/endpoint-kit.ts';
-import { confirmExternalSourceRead, createExternalSourceReader, externalSourceReadScope } from '../core/external-source-host.ts';
+import {
+  confirmExternalSourceRead, createExternalSourceReader, externalSourceReadScope, verifyExternalSourceFact,
+} from '../core/external-source-host.ts';
 import {
   storageRead, studioHost, studioLearner, syntheticStudyRecords, teachingRead, ulidExact,
 } from '../core/identity.ts';
@@ -103,15 +109,24 @@ function parseAdvancedWorkspaceListParams(params: URLSearchParams): Record<strin
 
 async function resolveLearnerSources(
   tx: ReadTransaction, target: unknown, check: ExternalSourceCheck, track?: (fact: FactSnapshot) => void,
+  readers?: ReturnType<typeof snapshotFactReaders>,
 ) {
   const sources: FactSnapshot[] = [];
-  const res = await resolveSource(tx, target, { recipient: 'learner', track: fact => sources.push(fact) });
+  const res = await resolveSource(tx, target, { recipient: 'learner', track: fact => sources.push(fact) },
+    'pinned', readers?.('storage', () => true));
   if (!res) return;
   for (const fact of sources) {
     track?.(fact);
     await check(fact);
   }
   return res;
+}
+
+async function visibleWorkspaceSource(
+  tx: ReadTransaction, fact: FactSnapshot, check: ExternalSourceCheck, readers: ReturnType<typeof snapshotFactReaders>,
+) {
+  if (fact.type !== workspaceEntryType && fact.type !== textbookPageType) return true;
+  return Boolean(await resolveLearnerSources(tx, fact.ref.id, check, undefined, readers));
 }
 
 const questionUndoId = (token: string) => commandId(stableId('undo-question-write', token));
@@ -148,6 +163,7 @@ export async function questionWriteStatus(
 export function openWorkspaceAccess(
   db: Db, activity: LoadedModule, content: LoadedModule, capture: LoadedModule, plan: LoadedModule,
   onResearchChanged?: CommandHooks['onFactsChanged'],
+  python?: Pick<PythonDeriverHost, 'derive'>,
 ) {
   const host = studioHost(db);
   const hooks = createStudioCommandHooks(onResearchChanged ? { afterFactsChanged: onResearchChanged } : {});
@@ -160,16 +176,83 @@ export function openWorkspaceAccess(
 
   const handle = bind();
   const categoryViews = categories.map(({ id, label }) => ({ id, label }));
-  const flowSnapshot = async (tx: ReadTransaction, ids: readonly string[]) =>
-    (await loadFlowDirectorySnapshot(tx, {
+  const flowSnapshot = async (
+    tx: ReadTransaction, ids: readonly string[], check: ExternalSourceCheck, readers = snapshotFactReaders(tx), summaryOnly = false,
+  ) => {
+    const now = Date.now();
+    const held = await listMemoryHolds(tx);
+    const load = (workbookEvidence: 'mastery' | false) => loadFlowDirectorySnapshot(tx, {
       directory: { records: ids },
       includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
+      include: (_, fact) => visibleWorkspaceSource(tx, fact, check, readers),
+      sourceGuard: {
+        checkFact: (tx, fact, use, recipient) => verifyExternalSourceFact(tx, fact, use, check, false, recipient),
+      },
       excludedIds: syntheticStudyRecords,
-      questionLinkHolds: await listMemoryHolds(tx),
-      workbookEvidence: true,
+      questionLinkHolds: held,
+      workbookEvidence,
+      learningAsOfMs: now,
       snapshotRevalidate: true,
       propagateHolds: true,
-    })).snap;
+    });
+    if (summaryOnly) {
+      // 非概念列表只在后续独立答对可能消除旧错因时需要求助史。先用同一投影核对申诉、评分与暂缓。
+      const { snap } = await load(false);
+      const mayClearError = ids.some(id => {
+        const attempts = recordFlowAttempts(id, snap);
+        return attempts.some(a => a.errorStage && a.verdict !== 'correct') && attempts.some(a => a.verdict === 'correct');
+      });
+      if (!mayClearError) return snap;
+    }
+    const { snap, evidence, existingMastery } = await load('mastery');
+    // One scoped projection for the page. A current observed slot always takes precedence.
+    const concepts = ids.filter(id => !held.has(id) && existingMastery?.get(id)?.beliefState !== 'observed' &&
+      snap.masteryByConcept?.get(id)?.beliefState === 'observed').map(factId);
+    if (!python || !concepts.length || !evidence || evidence.windowTruncated) return snap;
+    const selected = new Set(concepts);
+    const attempts = evidence.attempts.filter(row => selected.has(row.conceptId) &&
+      Date.parse(row.occurredAt) <= now && !held.has(row.submission.id));
+    const read = createExternalSourceReader(tx, {
+      purpose: 'storage', check, base: snapshotFactReaders(tx)('storage', fact => !held.has(fact.ref.id)),
+    });
+    const { mastery } = await projectGraphMastery({
+      tx, read, links: conceptLinksFromSnap(snap), isUnavailable: isFactUnavailable, concepts,
+      evidence: { ...evidence, attempts },
+      scope: { learner: tx.learner, purpose: 'storage', recipientId: tx.learner,
+        asOf: new Date(now).toISOString(), clockWatermark: await readLearnerClock(tx) },
+    }, masteryEvaluator('graph', python, async refs => {
+      await read.preloadFollowing(refs.map(ref => ref.id));
+      await read.preloadPinned(refs.filter(ref => ref.mode === 'pinned'));
+      const current = [];
+      for (const ref of refs) if (await readable(() => read.reopen(ref))) current.push(ref);
+      return current;
+    }));
+    const masteryByConcept = new Map(snap.masteryByConcept);
+    for (const id of concepts) {
+      const value = mastery.get(id);
+      if (!value || value.status === 'unknown' || !value.independentCount || value.beliefState === 'prior_belief') {
+        const prior = existingMastery?.get(id);
+        if (prior) masteryByConcept.set(id, prior);
+        else masteryByConcept.delete(id);
+        continue;
+      }
+      masteryByConcept.set(id, {
+        level: value.status === 'steady' ? 'solid' : value.status === 'fragile' ? 'fragile' : 'developing',
+        beliefState: 'observed', independentCount: value.independentCount, evidenceCount: value.independentCount,
+        score: value.masteryProbability ?? null, retrievability: value.retrievability,
+      });
+    }
+    return { ...snap, masteryByConcept };
+  };
+  const pageSummaries = async (
+    tx: ReadTransaction, facts: readonly FactSnapshot[], check: ExternalSourceCheck, readers: ReturnType<typeof snapshotFactReaders>,
+  ) => {
+    if (!facts.length) return {};
+    const ids = facts.map(fact => fact.ref.id);
+    const hasConcept = facts.some(fact => (fact.type === assetType || fact.type === workspaceEntryType)
+      && isPlainObject(fact.value) && fact.value.kind === 'concept');
+    return summarizeRecordFlowForList(ids, await flowSnapshot(tx, ids, check, readers, !hasConcept));
+  };
   const requireFactId = (raw: string): FactId => {
     if (!ulidExact.test(raw)) throw requestError(400, '学习记录标识无效。');
     return factId(raw);
@@ -182,20 +265,21 @@ export function openWorkspaceAccess(
       throw error;
     }
   };
-  async function readDisplay(tx: ReadTransaction, row: WorkspaceAccessRow, check: ExternalSourceCheck) {
+  async function readDisplay(
+    tx: ReadTransaction, row: WorkspaceAccessRow, check: ExternalSourceCheck, readers = snapshotFactReaders(tx),
+  ) {
     const purposes = purposesOf(row.purpose);
     if (!purposes[0]) return null;
     try {
-      const read = createCommandReadContext(tx, purposes[0]);
+      const read = readers(purposes[0], () => true);
       const snapshot = await read.fact(factId(row.id), { mode: 'following' });
       const inputs: FactSnapshot[] = [];
       await readFrozenWorkbookRecord(read, snapshot, fact => inputs.push(fact));
-      for (const input of inputs) await resolveLearnerSources(tx, input.ref.id, check);
-      if ((row.type === workspaceEntryType || row.type === textbookPageType) && !(await resolveLearnerSources(tx, snapshot.ref.id, check)))
-        return null;
+      for (const input of inputs) await resolveLearnerSources(tx, input.ref.id, check, undefined, readers);
+      if (!await visibleWorkspaceSource(tx, snapshot, check, readers)) return null;
       return { display: displayOf(row.type, snapshot.value), purposes, fact: snapshot };
     } catch (error) {
-      if (isWorkbookUnavailable(error)) return null;
+      if (isWorkbookUnavailable(error) || isExternalSourceUnconfirmed(error)) return null;
       throw error;
     }
   }
@@ -288,14 +372,15 @@ export function openWorkspaceAccess(
           });
           const visible: { row: WorkspaceAccessRow; read: NonNullable<Awaited<ReturnType<typeof readDisplay>>> }[] = [];
           const page = rows.slice(0, limit);
+          const readers = snapshotFactReaders(tx);
+          for (const [purpose, group] of Map.groupBy(page, row => purposesOf(row.purpose)[0])) {
+            if (purpose) await readers(purpose, () => true).preloadFollowing(group.map(row => factId(row.id)));
+          }
           for (const row of page) {
-            const read = await readDisplay(tx, row, check);
+            const read = await readDisplay(tx, row, check, readers);
             if (read) visible.push({ row, read });
           }
-          const visibleIds = visible.map(v => v.row.id);
-          const flowSummaries = visibleIds.length
-            ? summarizeRecordFlowForList(visibleIds, await flowSnapshot(tx, visibleIds))
-            : {};
+          const flowSummaries = await pageSummaries(tx, visible.map(v => v.read.fact), check, readers);
           return {
             rows: visible, flowSummaries, last: page.at(-1), hasMore: rows.length > limit,
             trigramUnavailable: Boolean(query && trigramUnavailable),
@@ -313,7 +398,8 @@ export function openWorkspaceAccess(
     },
     async flow(id: string) {
       const targetId = requireFactId(id);
-      const flow = await host.snapshot(async tx => projectRecordFlow(targetId, await flowSnapshot(tx, [targetId])));
+      const flow = await confirmExternalSourceRead(db, studioLearner, async (tx, check) =>
+        projectRecordFlow(targetId, await flowSnapshot(tx, [targetId], check)));
       if (!flow) throw requestError(404, '找不到这条学习记录。');
       return flow;
     },
@@ -332,7 +418,11 @@ export function openWorkspaceAccess(
           });
           if (!source || params.get('view') !== 'preview') return source;
           const prompt = root && ref.anchor.kind === 'whole' ? activityQuestions(root)?.map(({ prompt: p }) => p).join('\n\n') : undefined;
-          return projectWorkspacePreview(source, ref.anchor.kind, prompt);
+          const preview = projectWorkspacePreview(source, ref.anchor.kind, prompt);
+          if (root?.type !== workbookAttemptType) return preview;
+          const attempt = workbookAttempt(root.value);
+          const paper = await resolveLearnerSources(tx, attempt.paperId, check);
+          return paper ? { ...preview, reviewPaperId: attempt.paperId, occurredAt: attempt.submittedAt } : preview;
         }).catch(error => (isFactReadDenied(error) ? undefined : Promise.reject(error)));
         if (!record) throw requestError(404, '找不到可读取的版本。');
         return record;

@@ -9,6 +9,9 @@ import { sourceEnvelope, sourceBlocks } from '../../../../modules/capture/views/
 import { workbookAttempt } from '../../../../modules/activity/views/workbook-values.ts';
 import { planTodayDeriver, type TodayInput, type TodayPlan } from '@mangekyo/module-plan/views/today';
 import { examPocketNotes, reviewEvidence } from '../../knowledge/organizer.ts';
+import {
+  buildCommuteAudioBriefing, buildPocketCheatSheetData,
+} from '@mangekyo/module-plan/views/offline-deliverables';
 import { buildAuthoredQuestionCommands } from '../../knowledge/authoring.ts';
 import { loadedDeriver } from '../../core/identity.ts';
 import { mergePackCandidatesWithCompletion } from '@mangekyo/module-plan/views/organizer-slice';
@@ -45,17 +48,29 @@ it('PRD §9.6 distinguishes command replay from two identical real answers', asy
   }, { modules: [activity] });
 });
 
-it('MAN-378 考前防雷主题不挤出且观测状态独立保留', () => {
-  const items = examPocketNotes({
-    day: '2026-12-07', mistakeCrystals: ['a', 'b', 'c'].map(rule => ({ factId: rule, rule })),
-    examTaperTopics: { pocketTopics: ['平行'] },
-  });
+it('MAN-378/526 考前只取同概念提醒，观测状态独立保留', () => {
+  const input = {
+    day: '2026-12-07', examTaperTopics: { pocketTopics: ['甲', '乙', '丙'], pocketConceptIds: ['a', 'b', 'c'] },
+    mistakeCrystals: [{ factId: 'x', conceptId: 'x', conceptTitle: '甲', rule: '无关' }],
+  };
+  expect(examPocketNotes(input)).toHaveLength(1);
+  input.mistakeCrystals.push({ factId: 'y', conceptId: 'b', conceptTitle: '乙', rule: '同位角' });
+  expect(examPocketNotes(input).map(i => i.title)).toEqual(['乙']);
+  const plan = { ...input, ownWordsByConcept: { a: '本人口诀', c: '第三口诀' } };
+  const items = examPocketNotes(plan);
+  expect(items).toEqual(buildPocketCheatSheetData(plan).panels[2].items);
+  const audio = buildCommuteAudioBriefing(plan).segments.filter(s => s.retrievalCue);
+  expect(audio.map(s => [s.conceptId, s.retrievalCue!.pauseSec])).toEqual([['a', 4], ['b', 4], ['c', 4]]);
+  expect(audio[0]!.retrievalCue!.revealText).toContain(plan.ownWordsByConcept.a);
+  const narration = audio.flatMap(s => [s.spokenText, s.retrievalCue!.narrationText]).join();
+  expect(narration).not.toContain(plan.ownWordsByConcept.a);
   expect([
-    items.length, items.map(item => item.title).includes('平行'),
+    items.map(item => item.title),
     reviewEvidence({ independentCount: 0, status: 'unknown' }),
     reviewEvidence({ independentCount: 1, status: 'unknown' }),
     reviewEvidence({ independentCount: 1, status: 'weak' }),
-  ]).toEqual([3, true, { state: 'unknown' }, { state: 'observed' }, { state: 'observed', condition: 'shaky' }]);
+  ]).toEqual([['甲', '乙', '丙'], { state: 'unknown' }, { state: 'observed' },
+    { state: 'observed', condition: 'shaky' }]);
 });
 
 it('PRD §9.10 retains Today and judgments when its model effects fail', () =>

@@ -34,34 +34,40 @@ export function PacingOpeningReminder({ paperId }: { paperId: string }) {
 type CardProps = { paperId: string; attempt: WorkbookV2Attempt; onChange?: () => Promise<void> };
 
 export function ExamPacingMirrorCard({ paperId, attempt, onChange }: CardProps) {
-  const graded = attempt.formalAssessment
+  const verdicts = new Map(attempt.assessments?.map(item => [item.questionId, item.verdict]));
+  const graded = !attempt.focusIds && (attempt.formalAssessment
     ? attempt.formalAssessment.state === 'complete'
-    : !attempt.feedback?.some(item => item.result === 'pending') && !attempt.assessments?.some(item => item.verdict === 'pending');
-  const enabled = usePacingAllowed(graded);
+    : Boolean(attempt.feedback?.length) &&
+      !attempt.feedback?.some(item => (verdicts.get(item.questionId) ?? item.result) === 'pending') &&
+      !attempt.assessments?.some(item => item.verdict === 'pending'));
+  const allowed = usePacingAllowed(graded);
+  const enabled = graded && allowed;
   const review = useLiveResource({ fetcher: signal => loadExamPacingMirror(paperId, signal), enabled, ...quiet });
   const mirror = review.data;
   const matches = (item: { attemptId: string; attemptRev: number }) =>
     item.attemptId === attempt.id && (attempt.rev === undefined || item.attemptRev === attempt.rev);
   const value = attempt.examTimeValue;
-  const recovered = value?.kind === 'observed' && value.paper.id === paperId &&
+  const recovered = mirror?.formalProcesses?.some(ref => ref.id === attempt.id && ref.rev === attempt.rev) &&
+    value?.kind === 'observed' && value.paper.id === paperId &&
     value.attempt_ref.id === attempt.id && value.attempt_ref.rev === attempt.rev &&
     value.items.find(item => item.state === 'recovered-skip');
-  const positive = mirror?.positiveStrategyExamples.find(matches) ?? (recovered ? {
+  const positive = mirror?.positiveStrategyExamples?.find(matches) ?? (recovered ? {
     position: recovered.position, summaryLabel: '先跳过，回头再做时拿到了分。', attemptRev: value.attempt_ref.rev,
   } : undefined);
-  const bottleneck = mirror?.bottleneckItems.find(matches);
-  const tradeoff = mirror?.crossAttemptTradeoffs.find(row =>
-    row.slowerAttemptId === attempt.id || row.fasterAttemptId === attempt.id);
+  const bottleneck = mirror?.bottleneckItems?.find(matches);
+  const tradeoff = mirror?.crossAttemptTradeoffs?.find(row => matches(row) &&
+    Date.parse(row.previousSubmittedAt) < Date.parse(attempt.submittedAt));
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const alreadySaved = saved || mirror?.activeReminder?.paperId === paperId;
   const permission = useLiveResource({
     fetcher: signal => loadAttemptPermission(paperId, attempt.id, signal),
-    enabled: enabled && mirror?.status === 'ready' && Boolean(positive) && !alreadySaved,
+    enabled: enabled && Boolean(positive) && !alreadySaved,
     requireFreshAccess: true,
   });
-  if (!enabled || review.error || mirror?.status !== 'ready' || !(positive || bottleneck || tradeoff)) return null;
+  if (!enabled || review.error || !mirror || (mirror.status !== 'ready' && !recovered) ||
+      !(positive || bottleneck || tradeoff)) return null;
 
   const canSave = positive && attempt.rev === positive.attemptRev && !permission.error &&
     permission.data?.revision === positive.attemptRev &&
@@ -101,7 +107,9 @@ export function ExamPacingMirrorCard({ paperId, attempt, onChange }: CardProps) 
       <div className="wbv2-pacing-lines">
         {positive && <p className="wbv2-pacing-positive">第 {positive.position} 题{positive.summaryLabel}</p>}
         {bottleneck ? <p className="wbv2-pacing-bottleneck">第 {bottleneck.position} 题{bottleneck.summaryLabel}</p>
-          : tradeoff && <p className="wbv2-pacing-bottleneck">{tradeoff.summaryLabel}</p>}
+          : tradeoff && <p className="wbv2-pacing-bottleneck">
+            与 {new Date(tradeoff.previousSubmittedAt).toLocaleString('zh-CN')} 交的同版整卷相比，{tradeoff.summaryLabel}
+          </p>}
         {alreadySaved && <p className="wbv2-pacing-saved" role="status">这张卷已有配速提醒。</p>}
         {confirming && needsGrant && <p>保存会授权后台教研使用这次作答整理复习资料。已有教学授权时也可供自动巡检。撤回提醒会一并撤销这次新增的授权。</p>}
         {confirming && needsGrant && !busy && <Chip onClick={() => setConfirming(false)}>取消</Chip>}

@@ -1,5 +1,5 @@
 import {
-  derivationId, factId, listLiveFactRows, parseManifest, readAvailable, readLearnerClock, readObjectCatalog,
+  conceptIdentities, derivationId, factId, listLiveFactRows, parseManifest, readAvailable, readLearnerClock, readObjectCatalog,
   readSlotDerivations, revalidateManifest, snapshotFactReaders, type FactId, type FactSnapshot, type LiveFactRow,
   type ModelCompetitionOutputV1, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
@@ -405,9 +405,16 @@ function misconceptionRows(live: readonly LiveFactRow[]) {
 
 function misconceptionEvidence(
   tx: ReadTransaction, recipient: Recipient, use: Use, preloadedHeld?: ReadonlySet<string>,
+  rootConcepts?: readonly string[],
 ) {
   const shared = memoAsync(() => misconceptionReaders(tx, recipient, use, preloadedHeld));
   const ledger = memoAsync(async () => {
+    if (rootConcepts?.length) {
+      // Keep cross-concept supersessions, even when their purpose is storage only.
+      const ids = (await conceptIdentities(tx, misconceptionRoots, rootConcepts, true)).map(row => row.id);
+      return misconceptionRows(ids.length
+        ? await listLiveFactRows(tx, { ids, types: misconceptionRoots, order: 'changed_desc' }) : []);
+    }
     const live = await readObjectCatalog(tx, { types: misconceptionRoots, order: 'changed_desc' });
     return misconceptionRows(live);
   });
@@ -430,6 +437,8 @@ export async function readMisconceptions(
     purpose?: Use; before?: bigint; includeResolved?: boolean; check?: (fact: FactSnapshot) => Promise<boolean>;
     preloadFollowing?: (ids: readonly FactId[]) => Promise<void>;
     held?: ReadonlySet<string>;
+    scopeRootsToConcepts?: boolean;
+    onCurrent?: (fact: FactSnapshot) => void;
   } = {},
 ) {
   const use = options.purpose ?? purpose;
@@ -437,13 +446,16 @@ export async function readMisconceptions(
   const checkpoint = concepts?.length && options.before === undefined
     ? await readMisconceptionCheckpoint(tx, concepts) : undefined;
   const evidence = typeof recipient === 'function'
-    ? misconceptionEvidence(tx, recipient, use, options.held) : recipient.evidence;
+    ? misconceptionEvidence(tx, recipient, use, options.held, options.scopeRootsToConcepts ? concepts : undefined)
+    : recipient.evidence;
   const { held, maySend, reader, rootReader, indexReader, readMistakes, live, replaced, grants } =
     await evidence(checkpoint);
   const openWith = (r: typeof reader): Open => async (id, ref) => {
     const fact = await readAvailable(() => ref ? r.reopen({ ...ref, mode: 'pinned' })
       : r.fact(factId(id), { mode: 'following' }));
-    return fact && (!options.check || await options.check(fact)) ? fact : undefined;
+    if (!fact || (options.check && !await options.check(fact))) return;
+    if (r !== indexReader && !ref && !fact.equivalentSince) options.onCurrent?.(fact);
+    return fact;
   };
   const rootOpen = openWith(rootReader), indexOpen = openWith(indexReader), open = openWith(reader);
   // Only immutable attempt indexes may be looked up through storage. Never widen the source reader.
@@ -503,10 +515,18 @@ export async function readMisconceptions(
       return item ? [factId(item.source.id), item.conceptId] : [];
     });
     await reader.preloadFollowing(references);
-    await options.preloadFollowing?.(ids);
+    await options.preloadFollowing?.([...ids, ...references]);
   }
   const observations: Observation[] = [], unsupported = [];
   const seen = new Set<string>();
+  const patternIdsByConcept = new Map<FactId, Map<string, FactId>>();
+  const inferPattern = (concept: FactId, pattern = 'unclassified') => {
+    let ids = patternIdsByConcept.get(concept);
+    if (!ids) patternIdsByConcept.set(concept, ids = new Map());
+    let id = ids.get(pattern);
+    if (!id) ids.set(pattern, id = misconceptionPatternId(concept, pattern));
+    return id;
+  };
   for (const row of rows.reverse()) {
     const key = aliases.get(row.id);
     if (key && (seen.has(key) || blocked.has(key))) continue;
@@ -520,7 +540,7 @@ export async function readMisconceptions(
     if (item && fact.type === misconceptionType) {
       const raw = rec(fact.value);
       const pointerPattern = raw.patternId === undefined ? undefined : factId(str(raw.patternId));
-      const inferred = misconceptionPatternId(item.conceptId, item.pattern ?? 'unclassified');
+      const inferred = inferPattern(item.conceptId, item.pattern);
       const resolved = resolvePattern(pointerPattern ?? inferred) ?? (pointerPattern ? undefined : resolvePattern(inferred));
       if (pointerPattern !== undefined) {
         if (!resolvePattern(pointerPattern)) continue;
@@ -562,7 +582,7 @@ export async function readMisconceptions(
         const item = await observe(tx, fact, open, maySend, replaced, readMistakes, grants, use, held,
           { itemId: q.id, conceptId });
         if (!item || (options.check && !(await Promise.all(item.sources.map(options.check))).every(Boolean))) continue;
-        const key = misconceptionPatternId(conceptId, item.pattern ?? 'unclassified');
+        const key = inferPattern(conceptId, item.pattern);
         const target = resolvePattern(key);
         if (held.has(key) || (rawPatterns.has(key) && !target)) continue;
         if (target && target.pattern.conceptId !== conceptId) continue;
@@ -803,14 +823,19 @@ export function reviewMisconceptions(
   });
 }
 
-export function diagnosisCrystals(diagnosis: { readonly concept_history?: unknown }, crystals: readonly OpenedMisconception[]) {
+export function diagnosisCrystals(
+  diagnosis: { readonly concept_history?: unknown }, crystals: readonly OpenedMisconception[],
+  track?: (fact: FactSnapshot) => void,
+) {
   const history = (diagnosis.concept_history ?? {}) as {
     state?: string; concepts?: readonly { conceptId: string }[]; conceptIds?: readonly string[];
   };
   const ids = history.state === 'observed' ? (history.concepts ?? []).map(item => item.conceptId) : history.conceptIds ?? [];
   return crystals.filter(({ value }) => ids.includes(value.conceptId))
     .flatMap(item => {
-      const [root] = misconceptionWitnesses(item);
+      const witnesses = misconceptionWitnesses(item);
+      if (track) witnesses.forEach(fact => track(fact));
+      const [root] = witnesses;
       return root ? [{ id: root.ref.id, rev: root.ref.rev, rule: item.value.rule, source_refs: item.value.sourceRefs }] : [];
     });
 }

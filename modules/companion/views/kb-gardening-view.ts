@@ -1,5 +1,7 @@
 import type { FactId, Revision } from '@mangekyo/kernel';
-import type { GardeningInboxPlan, GardeningYellowProposal } from './kb-gardening.ts';
+import {
+  gardeningLabels, type GardeningGreenAction, type GardeningInboxPlan, type GardeningYellowProposal, type KbGardeningSnapshot,
+} from './kb-gardening.ts';
 
 export type HostSourceUse = { id: string; rev: number; accessEpoch?: string | number };
 export type HostContentRow = {
@@ -44,6 +46,17 @@ export const liveEntry = (entries: ReadonlyMap<string, HostContentRow>, id: stri
   return found && !found.retracted && !found.revoked ? found : undefined;
 };
 
+// 早期记录可能缺少 preview。只从原始撤回凭据和当前获准边读取对应端点。
+function repointEndpoints(action: GardeningGreenAction, undo: Record<string, unknown>, entries: ReadonlyMap<string, HostContentRow>) {
+  const edge = liveEntry(entries, String(undo.repointedEdgeId));
+  const key = action.actionId.includes(':fromId:') ? 'from' : 'to';
+  const original = undo.originalEdge as Record<string, unknown> | undefined;
+  const before = action.preview?.fromTargetId ?? undo.fromTargetId ?? collectSourceUses(original?.[key])[0]?.id;
+  const current = collectSourceUses(edge?.data[key])[0]?.id;
+  const after = action.preview?.toTargetId ?? current;
+  return { edge, before, after, current };
+}
+
 export function isGreenExecutionAuthorized(row: GardeningGreenRow, entries: ReadonlyMap<string, HostContentRow>): boolean {
   const action = row.result.action;
   const undo = row.result.undo as Record<string, unknown> | undefined;
@@ -52,24 +65,62 @@ export function isGreenExecutionAuthorized(row: GardeningGreenRow, entries: Read
     case 'undo_page_archive': return isLiveEntry(entries, undo.pageId, true) && entries.get(String(undo.pageId))?.data.archived === true;
     case 'undo_page_creation': return isLiveEntry(entries, undo.pageId);
     case 'resume_question': return isLiveEntry(entries, undo.questionId);
-    case 'restore_edge':
-      return isLiveEntry(entries, undo.repointedEdgeId)
-        && (!action.preview?.toTargetId || isLiveEntry(entries, action.preview.toTargetId))
-        && !(action.preview?.fromTargetId && entries.get(String(action.preview.fromTargetId))?.revoked);
+    case 'restore_edge': {
+      const { edge, before, after, current } = repointEndpoints(action, undo, entries);
+      return !!edge && !edge.sticky && (!current || current === after)
+        && isLiveEntry(entries, before) && isLiveEntry(entries, after)
+        && (action.preview?.redirectChain ?? []).every(id => isLiveEntry(entries, id));
+    }
     case 'undo_alias': return isLiveEntry(entries, undo.entityId);
-    case 'restore_retired_edge': return entries.get(String(undo.withdrawnEdgeId))?.retracted === true;
+    case 'restore_retired_edge': return entries.get(String(undo.withdrawnEdgeId))?.retracted === true
+      && (!undo.goneTargetId || isLiveEntry(entries, undo.goneTargetId));
     case 'undo_crystal':
     case 'retired_crystal': return isLiveEntry(entries, undo.crystalId);
     default: return false;
   }
 }
 
+// 还原边有新身份。按撤回回执给出的 ref 绑定，只比较同一端点、跳转轨迹及版本。
+// 旧动作没有另一端的版本后缀，仍匹配原先登记的范围。还原后再次修改的边不沿用旧决定。
+function repeatsUndoneRepoint(action: GardeningGreenAction, original?: string) {
+  if (!original?.startsWith('green:repoint:edge:') || action.actionKind !== 'repoint_redirected_reference') return false;
+  const previous = original.split(':');
+  const current = (original.includes(':peer:') ? action.actionId : action.actionId.split(':peer:')[0]!).split(':');
+  return current[6]?.startsWith('1@') && current.length === previous.length &&
+    previous.every((part, i) => i === 3 || i === 6 || part === current[i]);
+}
+
+function executedDescription(
+  action: GardeningGreenAction, row: GardeningGreenRow, snapshot: KbGardeningSnapshot | undefined,
+  labels: ReturnType<typeof gardeningLabels> | undefined, entries: ReadonlyMap<string, HostContentRow>,
+) {
+  const undo = row.result.undo as Record<string, unknown>;
+  if (undo.kind === 'restore_retired_edge') return {
+    title: '已移除一条知识关联', reason: '撤回将恢复原链接，不改变两端内容。',
+  };
+  if (undo.kind !== 'restore_edge') return {};
+  const edge = snapshot?.edges?.find(e => e.id === undo.repointedEdgeId);
+  const { before, after } = repointEndpoints(action, undo, entries);
+  if (!labels || !edge || typeof before !== 'string' || !after || (edge.fromId !== after && edge.toId !== after))
+    return { title: '已更新一条知识关联', reason: '撤回将恢复原链接，合并结果保持不变。' };
+  const title = labels.link(edge, edge.fromId === after ? 'fromId' : 'toId');
+  const from = labels.name(before as FactId);
+  return {
+    title: `已更新${title}`,
+    reason: `已将${from}换为${labels.name(after as FactId)}。撤回将恢复与${from}的链接，保留合并结果和原文。`,
+  };
+}
+
 /** Merge persisted decisions/executions + playbook proposals into the freshly computed plan. */
 export function mergeGardeningInbox(
   plan: GardeningInboxPlan,
-  effects: { decisions: readonly GardeningDecisionRow[]; green: readonly GardeningGreenRow[] },
+  effects: {
+    decisions: readonly GardeningDecisionRow[]; green: readonly GardeningGreenRow[];
+    restoredEdges?: ReadonlyMap<string, string>;
+  },
   entries: ReadonlyMap<string, HostContentRow>,
   playbookProposals: readonly PlaybookRetireProposal[] = [],
+  snapshot?: KbGardeningSnapshot,
 ): GardeningInboxPlan {
   const resolved = new Set(effects.decisions.map(row => row.proposalId));
   const pbYellows: GardeningYellowProposal[] = playbookProposals
@@ -82,8 +133,16 @@ export function mergeGardeningInbox(
       targetIds: [i.playbookId as FactId], detail: {},
     }));
   const yellow = [...plan.yellow.filter(p => !resolved.has(p.proposalId)), ...pbYellows];
-  const executed = effects.green.flatMap(row => row.result.action && !row.undone && isGreenExecutionAuthorized(row, entries) ? [{ ...row.result.action, executed: true }] : []);
-  const pending = plan.green.map(action => ({ ...action, undo_token: '', executed: false }));
+  const labels = snapshot && gardeningLabels(snapshot);
+  const executed = effects.green.flatMap(row => {
+    const action = row.result.action;
+    if (!action || row.undone || !isGreenExecutionAuthorized(row, entries)) return [];
+    const description = executedDescription(action, row, snapshot, labels, entries);
+    return [{ ...action, ...description, undo_token: row.undoToken, executed: true }];
+  });
+  const pending = plan.green
+    .filter(action => !repeatsUndoneRepoint(action, effects.restoredEdges?.get(action.targetId)))
+    .map(action => ({ ...action, undo_token: '', executed: false }));
   const seen = new Set<string>();
   const green: GardeningInboxPlan['green'][number][] = [];
   for (const action of [...executed, ...pending]) {

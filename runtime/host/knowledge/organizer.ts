@@ -1,5 +1,6 @@
 import { misconceptionWitnesses, readMisconceptions, type LearnerMisconceptions } from './misconceptions.ts';
 import { readWarmStartAnchor } from './textbook-reflections.ts';
+import { personalTakeaways } from './personal-takeaways.ts';
 import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
 import type { RecallPacket } from '@mangekyo/contracts/recall';
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
@@ -7,7 +8,7 @@ import {
   isRecord, readRecordedCommand, gatherSnapshot, readFactCollection, readValueRevisions, commandId, createBusScope, factId,
   isFactNotFound, isFactReadDenied,
   mapKernelError, readable, stableId, type ExternalSourceCheck, type CommandHooks, type Db, type FactSnapshot, type Json,
-  type LoadedModule, type ReadTransaction, type Revision,
+  type ExternalSourceRecipient, type LoadedModule, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { readGoal, readTasks } from '@mangekyo/module-activity/views/learning-overview';
 import { materialType, storagePurpose } from '@mangekyo/module-activity/views/library-values';
@@ -27,7 +28,9 @@ import todaySlot from '@mangekyo/module-plan/slots/today';
 import { deriveExamTaper, projectExamReview, stableExamAssetTopics } from '@mangekyo/module-plan/views/exam-taper';
 import { buildPocketCheatSheetData, distinctMistakeCrystals } from '@mangekyo/module-plan/views/offline-deliverables';
 import { openPack } from '@mangekyo/module-plan/views/offline-pack';
-import { hasAnxiousSession, mergePackCandidatesWithCompletion, mergeStableTopics } from '@mangekyo/module-plan/views/organizer-slice';
+import {
+  hasAnxiousSession, mergePackCandidatesWithCompletion, mergeStableTopics, projectOfflineTopics,
+} from '@mangekyo/module-plan/views/organizer-slice';
 import { TomorrowWarmupConflict } from '@mangekyo/module-plan/views/rules';
 import { matchesC5Refusal, type TodayC5Signals } from '@mangekyo/module-plan/views/today-c5-signals';
 import {
@@ -42,7 +45,14 @@ import { integer } from '@mangekyo/module-plan/views/validation';
 import { buildSteadyStateNote, type SteadyStateConcept } from '@mangekyo/module-plan/views/transfer-bridge';
 import { readFirstLessonReview } from './classroom-authority.ts';
 import { retrievalContentOrder, retrieveStudioContext } from './studio-retrieval.ts';
-import { prepareOrganizerNote, type todaySettings } from '../core/activity-requests.ts';
+import { prepareOrganizerNote, todaySettings } from '../core/activity-requests.ts';
+import { examClock } from '@mangekyo/module-plan/views/campaign-and-micro';
+import ruleFact from '@mangekyo/module-plan/facts/rule';
+import { readCarePauseStatus } from '../core/care-pause.ts';
+import { externalSourceRecipient } from '../core/endpoint-kit.ts';
+import { workspaceRouteRevision } from '../core/harness.ts';
+import { modelRecipientId } from '../core/identity.ts';
+import { loadSettings } from '../core/settings.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import {
   clientRequest, endpointCommand, endpointRequestId, isRequestError, openStudioEndpointHost, RequestError, requestError,
@@ -50,7 +60,7 @@ import {
 import { loadedCommandSchema, loadedDeriver, purpose, studioLearner, studioModule } from '../core/identity.ts';
 import { examDisciplines } from './exam-disciplines.ts';
 import { vocabularyReader } from './source-read.ts';
-import { projectInterleavedDiscriminationCandidate, readMasterySnapshot } from './graph-mastery-read.ts';
+import { projectInterleavedDiscriminationCandidate, readMasterySnapshot, selectInterleavedStrategy } from './graph-mastery-read.ts';
 import { readTodayRecoveryRhythm } from './recovery-rhythm.ts';
 import { readShadowWarmup } from './shadow-observations.ts';
 import { openStrategicAlignment } from './strategic-alignment.ts';
@@ -58,7 +68,7 @@ import {
   planningFlow, readTodayC5Signals, teachingConcept, openPlanningDay, vocabularyConcepts,
 } from './organizer-planning.ts';
 import {
-  validate, parseOfflinePackSubmit, type OfflineSnapshot, openOrganizerReview,
+  validate, parseOfflinePackSubmit, type OfflineSnapshot, openOrganizerReview, reviewTitleFlow,
 } from './organizer-offline.ts';
 
 export { openRelationReview, openWorkspaceRelation, type OpenedRelationSource } from './organizer-relations.ts';
@@ -69,12 +79,12 @@ type PlanningGraphSource = ReturnType<typeof collectGraphConceptSources>[number]
 };
 
 async function planningConcepts(
-  tx: ReadTransaction, { flowSnap, held, causes }: Awaited<ReturnType<typeof planningFlow>>,
+  tx: ReadTransaction, { flowSnap, held, causes, directHolds }: Awaited<ReturnType<typeof planningFlow>>,
   now: string, timeZone: string, goalId?: string,
 ) {
   const allowed = (id: string) => !held.has(id) && teachingConcept(flowSnap, id);
   const disciplines = examDisciplines(flowSnap, allowed);
-  const { assembled, signals } = await readTodayC5Signals(tx, now, timeZone, flowSnap.suppressedConceptIds, causes);
+  const { assembled, signals } = await readTodayC5Signals(tx, now, timeZone, flowSnap.suppressedConceptIds, causes, directHolds);
   const refusalScope = signals.refusalScope ?? { targetIds: signals.refusedTopics, offerings: [], unscoped: false };
   const hasRefusal = refusalScope.unscoped || refusalScope.targetIds.length > 0;
   // 展示只用唯一且获准教学的学科。拒绝过滤按稳定身份核对本人可读概念及上游学科。
@@ -98,15 +108,16 @@ async function planningConcepts(
 
 export async function todayVocabularyTitles(
   tx: ReadTransaction, now: string, timeZone: string, read: ReturnType<typeof vocabularyReader>, permitted: ReadonlySet<string>,
+  held?: ReadonlySet<string>, causes?: LearnerMisconceptions,
 ) {
-  const flow = await planningFlow(tx);
-  const { graphSources } = await planningConcepts(tx, flow, now, timeZone);
+  const flow = await reviewTitleFlow(tx, held);
+  const { graphSources } = await planningConcepts(tx, causes ? { ...flow, causes } : flow, now, timeZone);
   return (await vocabularyConcepts(flow.flowSnap, graphSources, read, permitted)).titles;
 }
 
 export function examPocketNotes(input: Parameters<typeof buildPocketCheatSheetData>[0]) {
   const [crystals, , review] = buildPocketCheatSheetData(input).panels;
-  return [...review.items.filter(i => i.tag === '考前防雷'), ...crystals.items].slice(0, 3);
+  return input.examTaperTopics?.pocketTopics?.length ? review.items.filter(i => i.tag === '考前防雷') : crystals.items;
 }
 
 export function reviewEvidence(reading?: { independentCount: number; status: string }): Pick<SteadyStateConcept, 'state' | 'condition'> {
@@ -176,6 +187,26 @@ export async function examMisconceptions(
     crystals: distinctMistakeCrystals(items.map(({ value }) => reviewCrystal(value.id, value, titles?.get(value.conceptId)))),
     sourceIds: items.flatMap(item => misconceptionWitnesses(item).map(s => s.ref.id)),
   };
+}
+
+/** 仅解析当日原题对。重算出的替补组合须由本人重新选择。 */
+export async function reopenBlindStrategy(
+  tx: ReadTransaction, reference: string, maySend: ExternalSourceRecipient, now = new Date().toISOString(),
+) {
+  const parsed = /^([A-F0-9]{26})@([A-Za-z0-9_+./-]{1,80})$/.exec(reference);
+  if (!parsed || (await readCarePauseStatus(tx, Date.parse(now))).active) return null;
+  const { timeZone, dayOf } = todaySettings(new URLSearchParams({ timeZone: parsed[2]! }), now);
+  const day = dayOf(now);
+  const { held, flowSnap, causes } = await planningFlow(tx);
+  const { signals } = await readTodayC5Signals(tx, now, timeZone, flowSnap.suppressedConceptIds, causes);
+  const rules = [...flowSnap.factsById.values()].filter(f => f.type === ruleFact.type).map(f => ruleFact.schema.parse(f.data));
+  const exams = rules.filter(r => r.kind === 'exam').sort((a, b) => a.date.localeCompare(b.date));
+  const selected = await selectInterleavedStrategy(tx, {
+    day, now, mode: null, rules, daysToExam: examClock(exams, day).daysToExam, carePaused: signals.carePaused,
+    lightDay: Boolean(signals.fatigue), restDay: !!signals.restWeekdays?.includes(new Date(day).getUTCDay()),
+    returned: false, activityDays: [],
+  }, signals.refusalScope ?? signals.refusedTopics, held, flowSnap, maySend);
+  return selected?.id === parsed[1] ? selected : null;
 }
 
 export function openOrganizer(
@@ -253,7 +284,9 @@ export function openOrganizer(
   ) {
     const flow = offline?.flow ?? await planningFlow(tx);
     const { held, flowSnap, causes } = flow;
-    const alignment = await strategic.getAlignmentInTx(tx, params, settings.now).catch(() => null);
+    // 只有考前复习引用待订正候选。日常口袋卡和考试当天仍独立组装 C5、错因与掌握依据。
+    const needsCandidates = offline?.needsCandidates ?? true;
+    const alignment = needsCandidates ? await strategic.getAlignmentInTx(tx, params, settings.now).catch(() => null) : null;
     const paused = (await carePause?.paused(tx)) === true;
     const { dayOf, ...restSettings } = settings;
     const [durationParam, rawMode] = [params.get('duration'), params.get('mode')];
@@ -265,6 +298,7 @@ export function openOrganizer(
     let c5Signals!: TodayC5Signals;
     let recallMeta: Pick<RecallPacket, 'receipt' | 'degraded' | 'omissions'> | undefined;
     let stableExamTopics: readonly string[] = [];
+    let pocketConceptIds: readonly (string | null)[] = [];
     let examDates: PostExamAutopsyInput['examDates'] = [];
     const examSubjects = new Map<string, string>();
     let reviewConcepts: readonly SteadyStateConcept[] | undefined;
@@ -288,7 +322,8 @@ export function openOrganizer(
       const current = await readGoal(tx, access, read);
       if (current.state === 'set' && 'witness' in current)
         goal = { id: current.witness.id, rev: current.witness.rev, text: current.text, status: current.status };
-      const { latestActivityAt, lastInterleavedAt } = await planning.indexFacts(read);
+      const { latestActivityAt, latestDraftAt, latestVocabDay, lastInterleavedAt } =
+        needsCandidates ? await planning.indexFacts(read) : {};
       const concepts = await planningConcepts(tx, flow, restSettings.now, restSettings.timeZone, goal?.id);
       const { disciplines, local, refused } = concepts;
       ({ assembled, c5Signals, graphSources } = concepts);
@@ -305,14 +340,20 @@ export function openOrganizer(
         for (const source of graphSources)
           if (source.subject) examSubjects.set(source.id, source.subject);
       }
-      hostView = resolveTodayHostView(
-        { ...restSettings, day, paused, duration: durationParam, ...(latestActivityAt !== undefined ? { latestActivityAt } : {}) },
-        gatheredRules, goal ? [goal] : [], graphSources,
+      const recovering = alignment?.campaignArc.phase === 'reset' || (examDates.length > 0 && projectPostExamAutopsy({
+        ...restSettings, examDates, policy: null, receipts: planning.returnReceipts, losses: [],
+      }).state === 'window');
+      const resolveView = (sources: Parameters<typeof resolveTodayHostView>[3]) => resolveTodayHostView(
+        { ...restSettings, day, paused, recovering, duration: durationParam,
+          ...(latestActivityAt && { latestActivityAt }), ...(latestDraftAt && { latestDraftAt }),
+          ...(latestVocabDay && { latestVocabDay }) },
+        gatheredRules, goal ? [goal] : [], sources,
       );
+      hostView = resolveView(graphSources);
 
-      const todayCandidates = await planning.projectCandidates(
+      const todayCandidates = needsCandidates ? await planning.projectCandidates(
         read, gatheredRules, snapshotTick, graphSources, hostView, goal, examSubjects, refused,
-      );
+      ) : [];
       const rollingLoad = c5Signals.carePaused ? undefined : planning.rollingLoadFor(gatheredRules, hostView, params);
       const refusalScope = c5Signals.refusalScope ?? c5Signals.refusedTopics;
       if (!offline && !paused) {
@@ -328,10 +369,10 @@ export function openOrganizer(
           returned: hostView.reentryPlan.triggered || params.get('reentryWeek') === '1',
           activityDays: planning.activityDays(),
           ...(lastInterleavedAt && { lastInterleavedAt }),
-        }, refusalScope, held);
+        }, refusalScope, held, flowSnap);
         if (strategy) todayCandidates.push(strategy);
       }
-      const useBuiltinPacks = (
+      const useBuiltinPacks = !offline && (
         params.get('debugPack') === '1' ||
         process.env.MANGEKYO_DEBUG_OFFLINE_PACK === '1' ||
         (noModel ? await noModel().catch(() => false) : false)
@@ -369,12 +410,19 @@ export function openOrganizer(
         );
         examPocketTopics = review?.pocketTopics;
         if (review) {
+          pocketConceptIds = review.pocketConceptIds;
           const titles = new Map(review.concepts.map(c => [c.conceptId, c.title]));
           const exam = await examMisconceptions(causes, review.concepts.map(c => c.conceptId), check, titles);
           examCrystals = exam.crystals;
           for (const id of exam.sourceIds) reviewSourceIds.add(id);
         }
         reviewConcepts = review?.concepts ?? concepts;
+        if (reentry && !taper) {
+          hostView = resolveView(concepts.map(({ conceptId: id, title, condition }) => ({
+            id, title, ...(condition && { condition }),
+            retrievability: condition ? snapshot.mastery.get(id)?.retrievability ?? null : null,
+          })));
+        }
         if (offline) {
           for (const paperId of review?.pendingPaperIds ?? []) {
             for (const id of planning.correctionSources.get(paperId) ?? []) reviewSourceIds.add(id);
@@ -417,8 +465,10 @@ export function openOrganizer(
       );
       const contentOrder = retrieval && retrievalContentOrder(candidates, retrieval);
       const firstWeekArc = planning.firstWeekArc(graphSources, candidates);
+      const { lastOpenedAt, ...calendarSettings } = restSettings;
       return {
-        ...restSettings, observedThrough: snapshotTick, ...validate(todayDuration, durationParam),
+        ...calendarSettings, ...(lastOpenedAt && reentry && { lastOpenedAt }),
+        observedThrough: snapshotTick, ...validate(todayDuration, durationParam),
         ...(goal ? { goal } : {}), rules: gatheredRules, candidates, firstWeekArc,
         practice: conceptPractice(candidates, Date.parse(restSettings.now)),
         ...(examPocketTopics ? { examPocketTopics } : {}),
@@ -440,7 +490,7 @@ export function openOrganizer(
     const planningResults = planning.results();
     return {
       input, stableExamTopics, goal: goal as Goal | null, paused, rawMode, hostView, c5Signals, rules, alignment,
-      reviewConcepts, reviewSourceIds,
+      reviewConcepts, reviewSourceIds, pocketConceptIds, held,
       tomorrowTarget, examDates, ...planningResults,
       tomorrowPractice: conceptPractice(planningResults.tomorrowCandidates, Date.parse(restSettings.now)),
       assembled, recallMeta,
@@ -482,7 +532,7 @@ export function openOrganizer(
         const {
           input, stableExamTopics, reviewConcepts, goal, paused, rawMode, hostView, c5Signals, rules, alignment,
           tomorrowTarget, tomorrowCandidates, tomorrowPractice, faultMicrocardDrips,
-          previousCompletions, returnReceipts, examLosses, examDates, assembled, recallMeta,
+          previousCompletions, returnReceipts, examLosses, examDates, assembled, recallMeta, pocketConceptIds, held,
         } = await gatherToday(tx, params, restSettings, check);
         const outcome = await planTodayDeriver.derive(input);
         if (outcome.kind !== 'value') throw new Error(outcome.reason);
@@ -495,9 +545,19 @@ export function openOrganizer(
           receipts: returnReceipts, losses: examLosses,
         });
         const scheduled = [...protectedItems, ...items.map(i => i.candidate)];
+        const recovering = today.campaign === 'recovery' || postExamAutopsy.state === 'window' || alignment?.campaignArc.phase === 'reset';
+        const quietExtras = paused || today.resting || recovering || !!taper || !!c5Signals.carePaused;
         const shortlist = new Set(today.shortlist);
-        const pocketNotes = taper && taper.stage !== 'exam_day' && !paused && !c5Signals.carePaused
-          ? examPocketNotes({ day, mistakeCrystals: c5Signals.mistakeCrystals, examTaperTopics: taper })
+        const showPocket = taper && taper.stage !== 'exam_day' && !paused && !c5Signals.carePaused;
+        const words = showPocket ? await personalTakeaways(tx, new Set(reviewConcepts?.map(c => c.conceptId)), held) : [];
+        const ownWordsByConcept = Object.fromEntries([...words].map(([id, entry]) => [id, entry.text]));
+        const pocketNotes = showPocket
+          ? examPocketNotes({
+              day, mistakeCrystals: c5Signals.mistakeCrystals, ownWordsByConcept,
+              examTaperTopics: { ...taper, pocketConceptIds },
+              reviewTopics: projectOfflineTopics(reviewConcepts ?? [], c5Signals.refusalScope ?? c5Signals.refusedTopics,
+                ownWordsByConcept, taper.pocketTopics),
+            })
           : [];
         const examTaper = taper && {
           pocketNotes,
@@ -515,12 +575,19 @@ export function openOrganizer(
           asOf: restSettings.now, timeZone: restSettings.timeZone, carePaused: paused || Boolean(c5Signals.carePaused),
           calmShield: campaignPhase === 'shield' || Boolean(alignment?.campaignArc.policy.calmShield),
         });
-        const shadowWarmup = paused || today.resting || taper?.stage === 'exam_day'
+        const shadowWarmup = quietExtras
           ? undefined : await readShadowWarmup(tx, restSettings.now, check);
-        const reentry = reentryPlan?.triggered === true;
+        const reentry = !recovering && reentryPlan.triggered;
         const warmStartAnchor = reentry && !taper ? await readWarmStartAnchor(tx, check, reentryPlan) : null;
+        const { likelyStillSolid, likelyFaded, uncertainNeedsProbe } = reentryPlan.buckets;
+        const titles = (items: typeof likelyStillSolid) => [...new Set(items.map(item => item.title))];
         return {
           ...today,
+          ...(today.overview && reentry && !quietExtras && reviewConcepts?.length ? {
+            overview: {
+              retained: titles(likelyStillSolid), faded: titles(likelyFaded), unknown: titles(uncertainNeedsProbe),
+            },
+          } : {}),
           ...(recoveryRhythm ? { recoveryRhythm } : {}),
           ...(examTaper ? { examTaper } : {}),
           anxious: hasAnxiousSession(input.rules ?? [], day, restSettings.now),
@@ -528,7 +595,8 @@ export function openOrganizer(
           rules, goal, observedThrough: input.observedThrough, openedAt: restSettings.now,
           ...(input.rollingLoad ? { rollingLoad: input.rollingLoad } : {}),
           campaignState, asymmetricRecipe,
-          reentryPlan: taper ? null : { ...reentryPlan, warmStartAnchor },
+          quietExtras,
+          reentryPlan: taper ? null : { ...reentryPlan, triggered: reentry, warmStartAnchor },
           steadyStateNote: reviewConcepts ? buildSteadyStateNote({
             campaignPhase, reentry, concepts: reviewConcepts,
             ...(input.examPocketTopics && { pocketTopics: input.examPocketTopics }),
@@ -536,11 +604,11 @@ export function openOrganizer(
           }) : null,
           ...(shadowWarmup ? { shadowWarmup } : {}),
           asymmetricAllocation: projectTodayTrackAllocation(asymmetricRecipe, scheduled, today.budgetMinutes),
-          firstLessonReview: paused || taper || today.resting || input.reducedPressure || input.roamMode
+          firstLessonReview: quietExtras || input.reducedPressure || input.roamMode
             ? null : await readFirstLessonReview(tx, check, day, restSettings.timeZone),
           tomorrowWarmup: resolveTomorrowWarmupPreview(restSettings.now, restSettings.timeZone, paused || Boolean(taper), {
             ...input, rollingLoad: null, candidates: tomorrowCandidates, practice: tomorrowPractice,
-          }, tomorrowTarget),
+          }, tomorrowTarget, today.resting || reentry || recovering ? undefined : scheduled.find(c => c.state !== 'completed')),
           faultMicrocardDrips: taper ? [] : faultMicrocardDrips,
           continuity: buildTodayContinuity(hostView.inactiveDays, previousCompletions, items[0]?.candidate.title),
           reentry: null,
@@ -548,13 +616,15 @@ export function openOrganizer(
           ...projectTodayCopilotExtras({
             ...(!paused && alignment && lossScopes && { triagePolicy: alignment.triagePolicy, examLossScopes: lossScopes }),
             now: restSettings.now, timeZone: restSettings.timeZone, day, rules,
-            queryMode: rawMode, c5Signals, protectedItems, items, carePaused: paused,
+            queryMode: rawMode, c5Signals, protectedItems, items, carePaused: paused, quietExtras,
             ...(alignment ? { calmShieldActive: alignment.campaignArc.policy.calmShield } : {}),
             schoolPulse: alignment?.schoolPulse ?? null,
           }),
           ...(alignment
             ? {
-                campaignArc: alignment.campaignArc, schoolPulse: alignment.schoolPulse,
+                campaignArc: alignment.campaignArc,
+                schoolPulse: quietExtras && alignment.schoolPulse
+                  ? { ...alignment.schoolPulse, paperPageRoutes: [], lookaheadPaving: [] } : alignment.schoolPulse,
                 stopLossOrder: alignment.capacityLedger.stopLossOrder, alignmentBrief: alignment.alignmentBrief,
               }
             : {}),
@@ -570,6 +640,13 @@ export function openOrganizer(
 
     open: async (params: URLSearchParams) => {
       const [kind, id] = [params.get('kind'), params.get('id') ?? ''];
+      if (kind === 'strategy') {
+        const settings = await loadSettings('companion');
+        const revision = await workspaceRouteRevision(settings);
+        if (!revision) return { available: false };
+        const recipient = externalSourceRecipient(modelRecipientId(settings, revision));
+        return host.snapshot(async tx => ({ available: !!await reopenBlindStrategy(tx, id, recipient, now()) }));
+      }
       if (kind === 'vocab')
         return id === 'session'
           ? { kind: 'vocab', id: 'session', rev: 1, href: '/memorize/session?plan=today&from=/today' }

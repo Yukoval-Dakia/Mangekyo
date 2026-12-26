@@ -11,7 +11,7 @@ import {
   type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import type { ConceptEvidenceRow } from '@mangekyo/module-activity/views/concept-evidence';
-import { readThresholdAnthology } from './threshold-anthology.ts';
+import { readThresholdAnthology, workWitnessReader } from './threshold-anthology.ts';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { snapshotItemReader } from '../core/record-flow.ts';
@@ -25,7 +25,8 @@ import {
   hiddenMemoryPurpose, manageMemoryAssertionCommand, memoryAssertion, memoryAssertionType,
 } from '@mangekyo/module-companion/views/memory-assertion';
 import { buildTurnMemoryLookupKeys, groupRecoveredTurnReceipts } from '@mangekyo/module-companion/views/memory-slice';
-import { recordSurfaceActivity } from '@mangekyo/module-companion/views/surface-activity';
+import { activityReceipt, recordSurfaceActivity } from '@mangekyo/module-companion/views/surface-activity';
+import { offeringSources, readOffering } from '@mangekyo/module-companion/views/offering';
 import {
   claimUnderstanding, extractedUnderstanding, inferConclusionTier, isExtractedUnderstanding, workbookUnderstanding,
   type ExtractedUnderstanding,
@@ -39,7 +40,7 @@ import type { RefusalBoundary } from '@mangekyo/module-learner/views/cognition';
 import { playbookType } from '@mangekyo/module-learner/views/playbook';
 import { learnerPreferenceType, preferenceUnderstanding, textbookDogEarActivity } from '@mangekyo/module-learner/views/understanding';
 import {
-  classifyMasteryState, DAY_MS, masteryCrossing, num, projectInterference, toConceptMasteryStatus,
+  classifyMasteryState, masteryCrossing, num, projectInterference, toConceptMasteryStatus,
 } from '@mangekyo/module-learner/views/mastery';
 import { attemptGrantReader } from '../knowledge/misconceptions.ts';
 import { contribution, contributionId, misconceptionType } from '@mangekyo/module-learner/views/misconception';
@@ -53,8 +54,7 @@ import {
 } from '@mangekyo/module-plan/views/fire-credit';
 import { projectExamDayDecay, type ExamDecayNodeInput, type KnowledgeHubKind } from '@mangekyo/module-plan/views/knowledge-graph-motif';
 import type { MetacognitivePatternView } from '@mangekyo/module-plan/views/metacognitive-patterns';
-import rule from '@mangekyo/module-plan/facts/rule';
-import { isoDayAt } from '@mangekyo/module-plan/views/today-extras';
+import type { decayTarget } from '@mangekyo/module-plan/views/knowledge-graph-motif';
 import { verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { claimUndoToken, purpose as teachingPurpose, stableId, ulidExact } from '../core/identity.ts';
 import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
@@ -82,7 +82,8 @@ type MemoryActionSpec = { readonly method: 'POST'; readonly path: string; readon
 type MemoryRevokeSourceAction = MemoryActionSpec & { readonly sourceId: FactId };
 type RefHead = { readonly id: FactId; readonly rev: Revision; readonly accessEpoch: Tick };
 type MemoryBasisEntry =
-  | (RefHead & { readonly kind: 'turn-quote'; readonly excerpt: string; readonly start: number })
+  | (RefHead & { readonly kind: 'turn-quote'; readonly excerpt: string; readonly start: number;
+      readonly steer?: { step: string; index: number } })
   | (RefHead & { readonly kind: 'scope-object'; readonly type?: string })
   | (RefHead & {
       readonly kind: 'activity-citation'; readonly anchor: string;
@@ -104,7 +105,9 @@ type MemoryHypothesisItem = RefHead & {
 };
 type MemoryOverviewItem = RefHead & {
   readonly factType: 'companion.claim' | 'learner.preference'; readonly category: MemoryCategory; readonly text: string;
-  readonly origin: 'turn' | 'learner'; readonly authority: 'directive' | null; readonly sticky: boolean; readonly scope: unknown;
+  readonly origin: 'turn' | 'learner' | 'onboarding'; readonly authority: 'directive' | null; readonly sticky: boolean;
+  readonly scope: unknown; readonly generatedOn?: string;
+  readonly feedback?: { at: number; surface: string; title?: string };
   readonly validUntil: string | null; readonly expired: boolean; readonly mayTeach: boolean;
   readonly refusal: RefusalBoundary | null; readonly recordedTick: Tick;
   readonly basis: readonly MemoryBasisEntry[]; readonly actions: MemoryItemActions;
@@ -140,6 +143,8 @@ export async function readHiddenAssertionUndo(tx: ReadTransaction, id: string, a
 
 type OverviewOptions = {
   readonly graph: AuthorizedKnowledgeGraph;
+  readonly target: NonNullable<ReturnType<typeof decayTarget>>;
+  readonly blankScopes: ReadonlySet<string>;
   readonly readStorage: OverviewReader;
   readonly readTeaching: Pick<ReadContext, 'fact'>;
   readonly check: ExternalSourceCheck;
@@ -158,32 +163,15 @@ type OverviewOptions = {
   readonly shadowEvidence?: readonly import('../knowledge/shadow-observations.ts').AuthorizedShadowEvidence[];
 };
 
-async function readGlassBoxInputs(tx: ReadTransaction, asOf: string, { graph, readStorage }: OverviewOptions) {
-  const [rows, derivations] = await Promise.all([
-    readObjectCatalog(tx, {
-      types: [rule.type],
-      jsonField: ['kind', 'exam'],
-      order: 'changed_desc',
-    }),
-    readCurrentValueDerivations<RetentionForecast>(tx, forecastType, 64).catch(() => []),
-  ]);
+async function readGlassBoxInputs(tx: ReadTransaction, { graph }: OverviewOptions) {
+  const derivations = await readCurrentValueDerivations<RetentionForecast>(tx, forecastType, 64).catch(() => []);
   const concepts = new Map<FactId, { title: string; entityKind: KnowledgeHubKind }>();
   for (const { id, title, entityKind } of graph.nodes) concepts.set(id, { title, entityKind });
   const prereqEdges: VerifiedPrereqEdge[] = graph.edges.map(edge => ({
     edgeId: edge.id, fromConceptId: edge.fromId, toConceptId: edge.toId,
     kind: edge.kind, verified: edge.verified, ...(edge.weight !== undefined && { weight: edge.weight }),
   }));
-  let examDate: string | undefined;
-  const todayDay = isoDayAt(asOf, 'Asia/Shanghai') ?? asOf.slice(0, 10);
-
-  for await (const { fact } of openOverviewFacts(readStorage, rows)) {
-    if (fact.type === rule.type) {
-      const parsed = trySync(() => rule.schema.parse(fact.value));
-      if (parsed?.kind === 'exam' && parsed.date >= todayDay && (!examDate || parsed.date < examDate)) examDate = parsed.date;
-    }
-  }
-
-  return { concepts, prereqEdges, examDate, derivations };
+  return { concepts, prereqEdges, derivations };
 }
 
 type GlassBoxInputs = Awaited<ReturnType<typeof readGlassBoxInputs>>;
@@ -289,12 +277,11 @@ async function* independentItems(options: OverviewOptions) {
     if (!attempt || excluded.has(attempt.paperId)) continue;
     const questions = new Map(attempt.paper.questions.map(q => [q.id, q]));
     const readableByItem = new Map<string, boolean>();
-    const ref = { id, rev: fact.ref.rev, href: `/papers/${attempt.paperId}` };
     const seen = new Set<string>();
     for (const row of rows) {
       const { submission, itemId, conceptId, outcome, occurredAt } = row;
       // 后测的 paperId 是发放记录，原卷见证也在 basisRefs 中，二者都受暂缓约束。
-      if (row.evidenceKind === 'correction' || submission.rev !== ref.rev || submission.type !== fact.type ||
+      if (row.evidenceKind === 'correction' || submission.rev !== fact.ref.rev || submission.type !== fact.type ||
           !itemId || outcome === 'unknown' || row.basisRefs.some(basis => excluded.has(basis.id)) ||
           row.exposure !== 'independent' || row.helpLevel !== 'independent' || excluded.has(conceptId)) continue;
       const q = questions.get(itemId);
@@ -305,8 +292,11 @@ async function* independentItems(options: OverviewOptions) {
       const key = `${conceptId}:${itemId}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      const excerpt = (q.prompt || attempt.paper.title).trim();
-      yield { ref, cid: conceptId, itemId, occurredAt, outcome, excerpt, recordedTick: row.recordedTick };
+      const href = `/papers/${attempt.paperId}?${new URLSearchParams({ attempt: id, item: itemId })}`;
+      yield {
+        ref: { id, rev: fact.ref.rev, href }, cid: conceptId, itemId, occurredAt, outcome, row,
+        recordedTick: row.recordedTick,
+      };
     }
   }
 }
@@ -314,15 +304,15 @@ async function* independentItems(options: OverviewOptions) {
 async function collectAttemptEvidence(inputs: GlassBoxInputs, overrides: OverviewOptions) {
   const stats = new Map<FactId, {
     count: number; latestAt: number; latestTick: Tick; latestOutcome: 'correct' | 'incorrect' | 'partial';
-    refs: { id: string; rev: number; href?: string }[];
+    refs: { at: number; ref: { id: string; rev: number; href: string } }[];
   }>();
   const fireEvidence: SynthesisStepEvidence[] = [];
   const pastWitnesses: MirrorPastWitness[] = [];
   const presentWitnesses: MirrorPresentWitness[] = [];
 
-  for await (const { ref, cid, itemId, occurredAt, outcome, excerpt, recordedTick } of independentItems(overrides)) {
+  const reopen = workWitnessReader(overrides.readTeaching, overrides.excluded, 'teaching');
+  for await (const { ref, cid, itemId, occurredAt, outcome, row, recordedTick } of independentItems(overrides)) {
     const submittedMs = Date.parse(occurredAt);
-    const workRefId = `${ref.id}:${itemId}`;
     const title = inputs.concepts.get(cid)?.title ?? cid;
     const st = stats.get(cid) ?? { count: 0, latestAt: submittedMs, latestTick: recordedTick, latestOutcome: outcome, refs: [] };
     st.count += 1;
@@ -331,31 +321,50 @@ async function collectAttemptEvidence(inputs: GlassBoxInputs, overrides: Overvie
       st.latestTick = recordedTick;
       st.latestOutcome = outcome;
     }
-    if (st.refs.length < 4 && !st.refs.some(r => r.id === ref.id && r.rev === ref.rev)) st.refs.push(ref);
+    // 证据按题源批量重开，返回顺序不等于作答顺序。只保留最近四份不同提交。
+    if (!st.refs.some(r => r.ref.id === ref.id && r.ref.rev === ref.rev)) {
+      st.refs.push({ at: submittedMs, ref });
+      st.refs.sort((a, b) => b.at - a.at || b.ref.id.localeCompare(a.ref.id));
+      if (st.refs.length > 4) st.refs.pop();
+    }
     stats.set(cid, st);
     fireEvidence.push({
       submissionId: ref.id, submissionRev: ref.rev, conceptId: cid, conceptLabel: title, outcome,
-      helpLevel: 'independent', stepIds: [itemId],
+      helpLevel: 'independent', stepIds: [itemId], occurredAt,
+      ...(row.scoreNorm !== undefined && { scoreNorm: row.scoreNorm }),
     });
-    const work = { workRefId, conceptId: cid, occurredAt, href: ref.href };
+    const witness = await reopen(row);
+    if (!witness) {
+      // 已核实的独立失误仍应收起较早的成功结论，空摘录不会成为展示候选。
+      if (outcome !== 'correct') pastWitnesses.push({
+        workRefId: `${ref.id}:${itemId}`, conceptId: cid, conceptTitle: title, occurredAt, stuckExcerpt: '',
+      });
+      continue;
+    }
+    const excerpt = Array.from(String(witness.answer).replace(/\s+/gu, ' ').trim()).slice(0, 120).join('');
+    const source = witness.question.sourceQuestionRef;
+    const work = {
+      ...witness.work,
+      questionKey: source ? `source:${source.id}:${source.rev}` : `item:${witness.attempt.paperId}:${itemId}`,
+    };
     if (outcome === 'incorrect' || outcome === 'partial') {
-      pastWitnesses.push({ ...work, conceptTitle: title, stuckExcerpt: excerpt || title });
+      pastWitnesses.push({ ...work, conceptTitle: title, stuckExcerpt: excerpt });
     } else {
-      presentWitnesses.push({ ...work, independentStepExcerpt: excerpt || title, unprompted: true });
+      presentWitnesses.push({ ...work, independentStepExcerpt: excerpt, unprompted: true });
     }
   }
   return { stats, fireEvidence, pastWitnesses, presentWitnesses };
 }
 
 async function readGlassBoxOverview(tx: ReadTransaction, asOf: string, nowMs: number, overrides: OverviewOptions) {
-  const inputs = await readGlassBoxInputs(tx, asOf, overrides);
+  const inputs = await readGlassBoxInputs(tx, overrides);
   const forecasts = await readOverviewForecasts(tx, inputs, overrides);
-  const { concepts, prereqEdges, examDate } = inputs;
+  const { concepts, prereqEdges } = inputs;
   const { stats, fireEvidence, pastWitnesses, presentWitnesses } = await collectAttemptEvidence(inputs, overrides);
   const conceptLabels = Object.fromEntries([...concepts].map(([id, c]) => [id, c.title]));
   const fireSummary = computeFireCredit({ edges: prereqEdges, evidence: fireEvidence, conceptLabels });
   const fireEdges = projectFireFreshnessEdges(fireSummary, prereqEdges);
-  const fireBadgeByPrereq = new Map(fireEdges.map(e => [e.prereqConceptId, e.badgeLabel]));
+  const fireBadgeByPrereq = new Set(fireEdges.map(edge => edge.prereqConceptId));
   const decayInputs: ExamDecayNodeInput[] = [];
   const drafts = [...new Set<FactId>([...concepts.keys(), ...forecasts.keys()])].map(id => {
     const fc = forecasts.get(id);
@@ -372,21 +381,26 @@ async function readGlassBoxOverview(tx: ReadTransaction, asOf: string, nowMs: nu
       }));
     const { title = id, entityKind = 'concept' } = concepts.get(id) ?? {};
     const mastery = { title, status, retrievability, stabilityDays, crossingAt };
-    decayInputs.push({ id, entityKind, ...mastery });
+    decayInputs.push({ id, entityKind, ...mastery, strategicState: overrides.blankScopes.has(id) ? 'parked' : 'core' });
     return {
       conceptId: id, ...mastery, beliefState, priorBelief, independentCount,
       ...(beliefState === 'observed' && fc?.crammingRisk === true ? { crammingRisk: true } : {}),
       ...(fc?.masteryInterval ? { masteryInterval: fc.masteryInterval } : {}),
       ...(fc?.fitStatus ? { fitStatus: fc.fitStatus } : {}),
-      fireBadge: fireBadgeByPrereq.get(id) ?? null, evidenceRefs: st?.refs ?? [],
+      fireBadge: fireBadgeByPrereq.has(id) ? '独立练习关联了这个基础点' : null, evidenceRefs: st?.refs.map(r => r.ref) ?? [],
     };
   });
 
-  const examTargetDate = examDate ? `${examDate}T09:00:00.000Z` : new Date(nowMs + 14 * DAY_MS).toISOString();
-  const examDecay = projectExamDayDecay(decayInputs, examTargetDate, asOf);
+  const { target } = overrides;
+  const examDecay = {
+    ...projectExamDayDecay(decayInputs, target.targetDateIso, asOf, {
+      calmShieldActive: !!overrides.calmShieldActive, examTarget: target.source === 'exam',
+    }),
+    ...target,
+  };
   const decayById = new Map(examDecay.nodes.map(n => [n.id, n]));
   const conceptProfiles: ConceptBeliefProfile[] = drafts.map(({ status: _s, ...d }) => {
-    const decay = decayById.get(d.conceptId);
+    const decay = target.source === 'exam' ? decayById.get(d.conceptId) : undefined;
     const kind = forecasts.get(d.conceptId)?.interferenceKind;
     return {
       ...d, examProjectedRetrievability: decay?.projectedRetrievability ?? null,
@@ -444,8 +458,7 @@ async function openRuleEvidence(
   if (evidence && excerpt) {
     const src = await openEvidenceWith(tx, readTeaching, evidence, excerpt, start);
     if (!src) return;
-    const { id, rev, accessEpoch } = evidence;
-    basis.push({ kind: 'turn-quote', id, rev, accessEpoch, excerpt, start });
+    basis.push({ kind: 'turn-quote', ...evidence, excerpt, start });
     if (src.type === 'activity.studyTurn' && !src.purpose.includes('all') && studyTurn(src.value).caseId === 'companion') {
       revokeSources.push({
         sourceId: src.ref.id, method: 'POST', path: `/api/memory/claims/sources/${src.ref.id}/revoke`,
@@ -458,6 +471,27 @@ async function openRuleEvidence(
 }
 
 export const undoableClaimCommands = [manageClaimCommand, saveBeliefCommand, recordSurfaceActivity];
+
+async function feedbackContext(
+  tx: ReadTransaction, head: RefHead, refusal: RefusalBoundary, source: string, now: number,
+  options: OverviewOptions, held: ReadonlySet<string>,
+) {
+  if (!ulidExact.test(source) || held.has(source) || held.has(head.id)) return;
+  const receipt = await activityReceipt(tx, factId(source));
+  if (!receipt || (receipt.action !== 'reject' && receipt.action !== 'later') || receipt.directiveId !== head.id) return;
+  const reopen = refusal.reopen_condition;
+  if ((reopen.kind === 'at' ? Date.parse(reopen.at) : null) !== receipt.reopenAt) return;
+  const fallback = { at: receipt.at, surface: receipt.surface };
+  if (held.has(receipt.id)) return fallback;
+  const item = await readOffering(tx, receipt.id, now);
+  if (!item || item.revision !== receipt.revision || item.goal !== refusal.goal || item.intentKey !== refusal.intent_key ||
+      held.has(item.goal) || offeringSources(item.manifest).facts.some(ref => held.has(ref.id))) return fallback;
+  const target = await openFactWith(options.readTeaching, item.target);
+  if (!target || !await readable(() => verifyExternalSourceFact(tx, target, 'teaching', options.check, true))) return fallback;
+  const title = asRecord(target.value)?.title;
+  return typeof title === 'string' && title.trim() && !ulidExact.test(title.trim())
+    ? { ...fallback, title: title.trim() } : fallback;
+}
 
 async function readRuleItems(
   tx: ReadTransaction, page: Awaited<ReturnType<typeof queryCurrentMemoryClaims>>, preferenceRows: readonly LiveFactRow[],
@@ -485,12 +519,17 @@ async function readRuleItems(
     const opened = await openRuleEvidence(tx, parsed, head, options, held);
     if (!opened) continue;
     const { basis, revokeSources } = opened;
-    const expired = validUntil !== null && Number.isFinite(now) && Date.parse(validUntil) <= now;
     const birthCommand = head.rev === 1 ? birthCommands.get(head.id) : undefined;
     const current = parsed.version === 1 ? parsed : null;
     const reopen = current?.refusal?.reopen_condition;
+    const expired = (validUntil !== null && Date.parse(validUntil) <= now) ||
+      (reopen?.kind === 'at' && Date.parse(reopen.at) <= now);
+    const feedback = current?.refusal && current.source_ids?.[0] &&
+      completed.some(cmd => cmd.id === birthCommand && cmd.type === recordSurfaceActivity)
+      ? await feedbackContext(tx, head, current.refusal, current.source_ids[0], now, options, held) : undefined;
     categories[category].push({
       ...head, factType: 'companion.claim', category, text, sticky, validUntil, expired,
+      ...(feedback && { feedback }),
       origin: current?.origin ?? 'turn', authority: current?.authority ?? null,
       scope: scope.kind === 'object' ? { kind: 'object', object: scope.object } : scope,
       mayTeach: !expired && purposeAllows(fact.purpose, 'teaching') &&
@@ -509,12 +548,17 @@ async function readRuleItems(
     const projected = trySync(() => preferenceUnderstanding(fact.value));
     if (!projected) continue;
     const head = claimWitness(fact);
+    const tags = asRecord(fact.value)?.tags;
+    const day = !projected.sticky && Array.isArray(tags)
+      ? tags.find(tag => typeof tag === 'string' && /^onboarding-day:\d{4}-\d{2}-\d{2}$/.test(tag)) : undefined;
     categories.preference.push({
       ...head, factType: learnerPreferenceType, category: 'preference', text: projected.text,
-      origin: 'learner', authority: 'directive', sticky: true, scope: projected.scope, validUntil: null, expired: false,
+      origin: projected.sticky ? 'learner' : 'onboarding', authority: projected.sticky ? 'directive' : null,
+      ...(day && { generatedOn: day.slice('onboarding-day:'.length) }),
+      sticky: projected.sticky, scope: projected.scope, validUntil: null, expired: false,
       refusal: null, recordedTick: row.createdTick, actions: {},
-      mayTeach: purposeAllows(fact.purpose, 'teaching') && !Object.keys(projected.scope).length,
-      basis: [{ kind: 'learner-declaration', ...head }],
+      mayTeach: projected.sticky && purposeAllows(fact.purpose, 'teaching') && !Object.keys(projected.scope).length,
+      basis: projected.sticky ? [{ kind: 'learner-declaration', ...head }] : [],
     });
   }
   return categories;
@@ -696,7 +740,7 @@ export async function readMemoryOverview(tx: ReadTransaction, asOf: string, opti
   const rules = [...categories.preference, ...categories.refusal, ...categories.claim, ...categories.state.filter(s => !s.expired)].map(
     item => ({
       ...item,
-      provenanceLabel: item.origin === 'learner' ? '本人声明' : '对话确认',
+      provenanceLabel: item.origin === 'onboarding' ? '建档生成建议' : item.origin === 'learner' ? '本人声明' : '对话确认',
       remainingTtlMs: item.validUntil ? Math.max(0, Date.parse(item.validUntil) - nowMs) : null,
     }),
   );

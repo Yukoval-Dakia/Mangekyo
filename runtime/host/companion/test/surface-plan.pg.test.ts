@@ -1,4 +1,4 @@
-import { mockProviderSettings, openStudioTestConfig } from './fixtures/studio-config.ts';
+import { openStudioTestConfig, writeAuthorizedRoute } from './fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import { expect } from 'vitest';
 import { createToolResultArchive, validateToolSpecArgs } from '@mangekyo/executor-agent-platform';
@@ -12,27 +12,59 @@ import { createLearnerContextAssembler } from '../../knowledge/learner-context.t
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { readTodayC5Signals } from '../../knowledge/organizer-planning.ts';
 import { permitsOffering, surfaceBoundary } from '../../research/surface-policy.ts';
-import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+import { mutateFactAccess, seedStudioFacts, studioPgTest } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
+import { conceptId, fixture, paperId } from '../../classroom-workbook/test/workbook-evidence.ts';
+import { offeringHead } from '@mangekyo/module-companion/views/surface-activity';
 
-studioPgTest('MAN-632 offering errors disclose no targets and guide only a read', async db => {
-  const target = stableId('guide-page');
-  await studioHost(db).tx(tx => tx.withLearnerWrite(async tick => {
-    await seedStudioFact(tx, tick, stableId('guide-goal'), 'activity.studyGoal', { text: 'goal' }, ['storage']);
-    await seedStudioFact(tx, tick, target, 'content.textbookPage', {
-      title: 'private-title', basis: [],
-      blocks: [{ id: 'one', parentId: null, body: { kind: 'text', text: 'private' } }],
-    });
-  }));
-  let granted = true;
+type Db = Parameters<typeof studioHost>[0];
+const path = '/api/surface-plan';
+
+function surfaceConfig() {
+  const config = openStudioTestConfig('surface-');
+  writeAuthorizedRoute(config, {}, 'surface');
+  return { [Symbol.dispose]: config.close };
+}
+
+function surfaceClient(origin: string, supports: string) {
+  const api = studioJsonApi<Record<string, unknown>>(origin);
+  const plan = () => api('GET', path);
+  const ticket = async (id: string, revision: number) => {
+    const { body } = await plan();
+    expect(body.claimable).toMatchObject({ id, revision });
+    const context = { surface: 'today', anchor: 'focus', event: 'arrival', protected: '', online: 'true', supports };
+    const request = { id, revision, context, planRevision: body.planRevision };
+    const claim = (requestId: string) => api('POST', path + '/claim', { ...request, requestId });
+    const visible = (leaseId: unknown, requestId: string) =>
+      api('POST', path + '/visible', { ...request, leaseId, requestId });
+    return { body, claim, visible };
+  };
+  return { api, plan, ticket };
+}
+
+async function createOffering(db: Db, goal: ReturnType<typeof factId>, target: ReturnType<typeof factId>,
+  intent: 'resume' | 'review', now: number, run: string) {
+  const input = await studioHost(db).snapshot(async tx => prepareOffering(tx, {
+    goal, target, intent, validFrom: 0, expiresAt: now + 60_000,
+    artifact: { primary: { kind: 'evidence', refs: [target], actions: [] }, fallback: null, preparedAt: 0 },
+    placement: { anchor: 'focus', group: 0, order: 0, prominence: 'high', density: 'compact' },
+  }, { facts: [toWitness(await teachingRead(tx).fact(target, { mode: 'following' }))], slots: [] }, 0));
+  const cmd = studioTestCommands(db, await loadStudioTestModules('companion'), run, 'teaching');
+  await cmd.sendAs(manageOffering, 'create', input, 'companion');
+  return input.value;
+}
+
+function offeringCall(db: Db, run: string, target: string,
+  options: Partial<Pick<Parameters<typeof offeringTools>[1], 'maySend' | 'track'>>) {
   const specs = offeringTools(db, {
-    run: 'guide', background: false, known: id => id === target, maySend: () => granted,
-    authorize: async () => {}, track: () => {},
+    run, background: false, known: id => id === target, maySend: () => true,
+    authorize: async () => {}, track: () => {}, ...options,
   });
-  const invoke = async (index: number, args: Record<string, unknown>) => {
+  return async (index: number, input: Record<string, unknown> = {}) => {
     const spec = specs[index]!;
+    const args = { target, ...input };
     const out = validateToolSpecArgs(spec, args) ?? await spec.execute(args, {
-      step: 1, round: 0, callId: 'one', archive: createToolResultArchive(), priorRead: Promise.resolve(),
+      step: index + 1, round: 0, callId: 'one', archive: createToolResultArchive(), priorRead: Promise.resolve(),
     });
     if (typeof out === 'string' || !('content' in out)) throw new Error('Missing receipt');
     const result = JSON.parse(out.content);
@@ -43,6 +75,19 @@ studioPgTest('MAN-632 offering errors disclose no targets and guide only a read'
     }
     return result;
   };
+}
+
+studioPgTest('MAN-632 offering errors disclose no targets and guide only a read', async db => {
+  const target = stableId('guide-page');
+  await seedStudioFacts(db, [
+    [stableId('guide-goal'), 'activity.studyGoal', { text: 'goal' }, ['storage']],
+    [target, 'content.textbookPage', {
+      title: 'private-title', basis: [],
+      blocks: [{ id: 'one', parentId: null, body: { kind: 'text', text: 'private' } }],
+    }],
+  ]);
+  let granted = true;
+  const invoke = offeringCall(db, 'guide', target, { maySend: () => granted });
   expect((await invoke(0, { target: '?' })).code).toBe('invalid_args');
   expect((await invoke(0, { target: stableId('unknown') })).code).toBe('evidence_not_opened');
   const result = await invoke(0, { target });
@@ -56,26 +101,49 @@ studioPgTest('MAN-632 offering errors disclose no targets and guide only a read'
   expect((await invoke(1, args)).code).toBe('access_revoked');
 });
 
+studioPgTest('MAN-539 无认知槽的独立原答可登记复习，领用后撤权失效', async db => {
+  const { host, workbook, firstAnswer } = await fixture(db);
+  const goal = factId(stableId('review-goal'));
+  await seedStudioFacts(db, [[goal, 'activity.studyGoal', { text: '复习' }, ['storage']]]);
+  const tracked = new Set<string>();
+  const invoke = offeringCall(db, 'review', conceptId, { track: fact => tracked.add(fact.ref.id) });
+  expect((await invoke(0)).ok).toBe(false);
+  const first = await firstAnswer();
+  await workbook.setTeaching(paperId, first, { paperRev: 1, attemptRev: 1, enabled: true });
+  const inspected = await invoke(0);
+  expect(inspected).toMatchObject({ ok: true, data: { intent: 'review', expectedRev: 0 } });
+  expect([...tracked]).toEqual(expect.arrayContaining([first, paperId, conceptId]));
+  const { intent, expectedRev, basis } = inspected.data;
+  expect(await invoke(1, { intent, expectedRev, basis, op: 'upsert', anchor: 'focus', hours: 2 }))
+    .toMatchObject({ ok: true });
+  const { id } = await host.snapshot(tx => offeringHead(tx, goal, conceptId, 'review'));
+  const read = () => host.snapshot(tx => readOffering(tx, id, Date.now()));
+  expect(await read()).toMatchObject({ target: conceptId, intent: 'review' });
+  expect(await host.snapshot(async tx => permitsOffering(tx, (await readOffering(tx, id, Date.now()))!,
+    await surfaceBoundary(tx, Date.now(), 'UTC')))).toBe(true);
+  {
+    using _config = surfaceConfig();
+    await using server = await startStudioHttp(db, {});
+    const { claim, visible } = await surfaceClient(server.origin, 'evidence,reminder').ticket(id, 1);
+    const result = await claim('claim-review');
+    expect(result.status).toBe(200);
+    expect((await visible(result.body.leaseId, 'show-review')).status).toBe(200);
+  }
+  await mutateFactAccess(db, first, { purpose: ['storage'], bumpEpoch: true });
+  expect(await read()).toBeUndefined();
+  expect((await invoke(0)).ok).toBe(false);
+});
+
 studioPgTest('MAN-517/518 保护与撤权原位退场，双端争租、幂等可见与并发撤销', async db => {
   const host = studioHost(db);
   const [target, goal] = [factId(stableId('source')), factId(stableId('goal'))];
-  await host.tx(tx => tx.withLearnerWrite(async tick => {
-    await seedStudioFact(tx, tick, target, 'activity.textMaterial', { title: '复习材料', text: '要点' });
-    await seedStudioFact(tx, tick, goal, 'activity.studyGoal', { text: '复习' }, ['storage']);
-    await seedStudioFact(tx, tick, stableId('assertion'), 'companion.memoryAssertion', { scope: { object: target } }, ['storage']);
-    await seedStudioFact(tx, tick, stableId('hold'), 'companion.memoryHold', { held: true, target: stableId('assertion') });
-  }));
-  const input = await host.snapshot(async tx => {
-    const source = await teachingRead(tx).fact(target, { mode: 'following' });
-    return prepareOffering(tx, {
-      goal, target, intent: 'review', validFrom: 0, expiresAt: Date.now() + 60_000,
-      artifact: { primary: { kind: 'evidence', refs: [target], actions: [] }, fallback: null, preparedAt: 0 },
-      placement: { anchor: 'focus', group: 0, order: 0, prominence: 'high', density: 'compact' },
-    }, { facts: [toWitness(source)], slots: [] }, 0);
-  });
-  const { sendAs } = studioTestCommands(db, await loadStudioTestModules('companion'), 'surface', 'teaching');
-  await sendAs(manageOffering, 'create', input, 'companion');
-  const { id, revision } = input.value;
+  await seedStudioFacts(db, [
+    [target, 'activity.textMaterial', { title: '复习材料', text: '要点' }],
+    [goal, 'activity.studyGoal', { text: '复习' }, ['storage']],
+    [stableId('assertion'), 'companion.memoryAssertion', { scope: { object: target } }, ['storage']],
+    [stableId('hold'), 'companion.memoryHold', { held: true, target: stableId('assertion') }],
+  ]);
+  const { id, revision } = await createOffering(db, goal, target, 'review', Date.now(), 'surface');
   const read = () => host.snapshot(tx => readOffering(tx, id, 1));
   const options: SurfaceInput = {
     now: 1, timeZone: 'UTC', taper: null, carePaused: false, base: [], protected: [], event: 'arrival',
@@ -88,40 +156,33 @@ studioPgTest('MAN-517/518 保护与撤权原位退场，双端争租、幂等可
   const previous = surfacePlan(ready);
   expect(previous.slots).toMatchObject([{ anchor: 'focus', item: { id } }]);
   expect(surfacePlan(ready).planRevision).toBe(previous.planRevision);
-  const config = openStudioTestConfig('surface-');
-  const settings = mockProviderSettings();
-  config.writeSettings(settings);
-  config.writeAccess({ version: 1, routes: { default: {
-    enabled: true, baseUrl: settings.baseUrl, protocol: settings.protocol, revision: 'surface', credentialRevision: 'rev-1',
-  } } });
-  const server = await startStudioHttp(db, {});
-  try {
-    const api = studioJsonApi<Record<string, unknown>>(server.origin);
-    const path = '/api/surface-plan';
-    const context = { surface: 'today', anchor: 'focus', event: 'arrival', protected: '', online: 'true', supports: 'evidence' };
-    expect(await api('GET', path)).toMatchObject({ status: 200, body: expect.not.objectContaining({ claimable: expect.anything() }) });
+  {
+    using _config = surfaceConfig();
+    await using server = await startStudioHttp(db, {});
+    const client = surfaceClient(server.origin, 'evidence');
+    const { api, plan } = client;
+    expect(await plan()).toMatchObject({
+      status: 200, body: expect.not.objectContaining({ claimable: expect.anything() }),
+    });
     await mutateFactAccess(db, stableId('hold'), { retract: true });
-    const { body } = await api('GET', path);
-    expect(body).toMatchObject({ slots: [], claimable: { id, revision } });
-    const request = { id, revision, context, planRevision: body.planRevision };
-    const claim = (requestId: string) => api('POST', path + '/claim', { ...request, requestId });
+    const { body, claim, visible } = await client.ticket(id, revision);
+    expect(body.slots).toEqual([]);
     const both = await Promise.all([claim('device-a'), claim('device-b')]);
     expect(both.map(r => r.status).sort()).toEqual([200, 409]);
     const winner = both.find(r => r.status === 200)!.body;
-    const visible = { ...request, leaseId: winner.leaseId, requestId: 'visible-1' };
-    expect((await api('POST', path + '/visible', visible)).status).toBe(200);
-    expect((await api('POST', path + '/visible', visible)).body.duplicate).toBe(true);
+    expect((await visible(winner.leaseId, 'visible-1')).status).toBe(200);
+    expect((await visible(winner.leaseId, 'visible-1')).body.duplicate).toBe(true);
     const reject = await api('POST', path + '/feedback', { action: 'reject', previous: winner.previous, requestId: 'reject-1' });
     expect(reject.status).toBe(200);
     expect((await api('GET', '/api/memory/overview')).body).toMatchObject({
       categories: { refusal: [{ id: reject.body.directiveId, mayTeach: true, actions: { undo: expect.anything() } }] },
+      memoryNetwork: { directives: { items: [{
+        id: reject.body.directiveId, origin: 'learner', feedback: { surface: 'today', title: '复习材料' },
+      }] } },
     });
     const undo = (requestId: string) => api('POST', path + '/feedback', { action: 'undo', directiveId: reject.body.directiveId, requestId });
     expect((await Promise.all([undo('reopen-a'), undo('reopen-b')])).map(r => r.status).sort()).toEqual([200, 409]);
-    expect((await api('GET', path)).body.claimable).toBeUndefined();
-  } finally {
-    await server.close();
-    config.close();
+    expect((await plan()).body.claimable).toBeUndefined();
   }
   await mutateFactAccess(db, target, { bumpEpoch: true });
   expect(await read()).toBeUndefined();
@@ -130,12 +191,12 @@ studioPgTest('MAN-517/518 保护与撤权原位退场，双端争租、幂等可
 
 studioPgTest('MAN-619 节奏文本不变性及今天与呈递策略对结构化与遗留拒绝/暂停一致', async db => {
   const host = studioHost(db);
-  const [activity, plan, companion] = await loadStudioTestModules('activity', 'plan', 'companion');
+  const [activity, plan] = await loadStudioTestModules('activity', 'plan');
   const now = '2026-12-18T12:00:00.000Z', nowMs = Date.parse(now), both = ['storage', 'teaching'];
   const id = (k: string) => factId(stableId('m619', k));
   const [goal, turn, cA, cB] = [id('g'), id('t'), id('a'), id('b')];
-  const seed = (fid: ReturnType<typeof factId>, type: string, data: Record<string, unknown>, p = both) =>
-    host.tx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, fid, type, data, p)));
+  const seed = (fid: string, type: string, data: Record<string, unknown>, p = both) =>
+    seedStudioFacts(db, [[fid, type, data, p]]);
   const concept = (title: string) => ({ kind: 'concept', title, body: title, tags: [], links: [], basis: [] });
   await seed(goal, 'activity.studyGoal', { text: '目标' }, ['storage']);
   await seed(turn, 'activity.studyTurn',
@@ -150,15 +211,9 @@ studioPgTest('MAN-619 节奏文本不变性及今天与呈递策略对结构化�
   expect((await Promise.all(qs.map(q => pace(q)))).map(r => r.dialoguePacing))
     .toEqual(['gentle_probe', 'gentle_probe', 'gentle_probe']);
   expect((await pace(qs[0]!, 'curiosity_drawer')).dialoguePacing).toBe('free_coexplore');
-  const mkOffer = async (t: ReturnType<typeof factId>) => {
-    const input = await host.snapshot(async tx => prepareOffering(tx, {
-      goal, target: t, intent: 'resume', validFrom: 0, expiresAt: nowMs + 60_000,
-      artifact: { primary: { kind: 'evidence', refs: [t], actions: [] }, fallback: null, preparedAt: 0 },
-      placement: { anchor: 'focus', group: 0, order: 0, prominence: 'high', density: 'compact' },
-    }, { facts: [toWitness(await teachingRead(tx).fact(t, { mode: 'following' }))], slots: [] }, 0));
-    const cmd = studioTestCommands(db, [companion], `m619-${t}`, 'teaching');
-    await cmd.sendAs(manageOffering, 'create', input, 'companion');
-    return (await host.snapshot(tx => readOffering(tx, input.value.id, nowMs)))!;
+  const mkOffer = async (target: ReturnType<typeof factId>) => {
+    const offer = await createOffering(db, goal, target, 'resume', nowMs, `m619-${target}`);
+    return (await host.snapshot(tx => readOffering(tx, offer.id, nowMs)))!;
   };
   const [offA, offB] = [await mkOffer(cA), await mkOffer(cB)];
   const org = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => now);
@@ -166,19 +221,19 @@ studioPgTest('MAN-619 节奏文本不变性及今天与呈递策略对结构化�
     const b = await surfaceBoundary(tx, nowMs, 'UTC');
     return [await permitsOffering(tx, offA, b), await permitsOffering(tx, offB, b)] as const;
   })]);
-  const claim = (refusal: Record<string, unknown>) => structuredClaim({
-    action: 'remember', origin: 'turn', category: 'refusal', authority: 'directive', text: '不要推A',
+  const directive = {
+    action: 'remember', origin: 'turn', authority: 'directive', text: '不要推A',
     scope: { kind: 'general' }, valid_until: null, supersedes: null,
-    refusal: { reopen_condition: { kind: 'learner_request' }, ...refusal },
     evidence_refs: [{ id: turn, rev: 1, accessEpoch: '0', start: 0, excerpt: '不要推A' }],
+  } as const;
+  const claim = (refusal: Record<string, unknown>) => structuredClaim({
+    ...directive, category: 'refusal', refusal: { reopen_condition: { kind: 'learner_request' }, ...refusal },
   });
   const rScoped = factId(stableId('m619-s')), pHeld = id('p-held'), cHeld = id('c-held'), rBad = id('r-bad');
   await seed(pHeld, 'learner.preference', { text: '听学', tags: [], scope: {},
     signals: { preferredFormat: 'audio', eveningCutoffHour: 21 } });
   await seed(cHeld, 'companion.claim', structuredClaim({
-    action: 'remember', origin: 'turn', category: 'preference', authority: 'directive', text: '不要推A',
-    scope: { kind: 'general' }, valid_until: null, supersedes: null, signals: { optimalStopMinutes: 40 },
-    evidence_refs: [{ id: turn, rev: 1, accessEpoch: '0', start: 0, excerpt: '不要推A' }],
+    ...directive, category: 'preference', signals: { optimalStopMinutes: 40 },
   }));
   await seed(id('h-p'), 'companion.memoryHold', { target: pHeld, held: true }, ['storage']);
   await seed(id('h-c'), 'companion.memoryHold', { target: cHeld, held: true }, ['storage']);

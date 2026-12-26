@@ -6,7 +6,7 @@ export const vocabDeckType = 'content.vocabDeck', vocabDeckChunkType = 'content.
 export const importVocabDeckCommand = 'content.importVocabDeck', updateVocabDeckCommand = 'content.updateVocabDeck', eraseVocabDeckCommand = 'content.eraseVocabDeck';
 export type VocabDeckEntry = {
   head: string; lang: 'en' | 'zh'; gloss: string; kind?: MemorizeCardKind;
-  phonetic?: string; example?: string; cloze?: { target: string; hint?: string };
+  phonetic?: string; example?: string; cloze?: { target: string; hint?: string; formOf?: string };
   mediaKeys: readonly string[]; tags: readonly string[];
 };
 export type VocabDeckMedia = { key: string; kind: 'audio' | 'image'; sha256: string; size: number; mediaType: string; page: number };

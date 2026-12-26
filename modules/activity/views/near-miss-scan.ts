@@ -12,7 +12,7 @@ export type NearMissScan = {
   readonly errorStage: string | undefined;
 };
 
-/** Scan the 0-LLM near-miss verification pool inside the caller's locked transaction. */
+/** Read the near-miss pool in the snapshot revalidated before the write. */
 export async function scanNearMissVerify(input: {
   readonly opened: ReturnType<typeof workbookPaper>['questions'][number];
   readonly paperId: FactId;

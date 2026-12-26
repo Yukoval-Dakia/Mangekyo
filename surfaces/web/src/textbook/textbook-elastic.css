@@ -136,6 +136,7 @@
   .tb-mastered-bridge-toggle:hover { color: var(--on-surface); }
   .tb-mastered-bridge-body { display: grid; gap: 4px; margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--outline-variant); }
   .tb-mastered-bridge-align, .tb-mastered-bridge-core { margin: 0; line-height: 1.55; }
+  .tb-mastered-bridge-core { white-space: pre-wrap; }
   .tb-mastered-bridge-ref { margin-inline-start: 8px; font-size: inherit; }
   .tb-workspace main[data-reading-mode="outline"] .tb-blocks article[data-block-id] { padding: 0.85em 4px; }
   @media (prefers-reduced-motion: reduce) { .tb-mode-btn { transition: none; } }

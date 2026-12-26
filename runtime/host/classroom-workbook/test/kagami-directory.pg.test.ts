@@ -1,8 +1,8 @@
 import {
-  backfillCatalog, commandId, countCatalogSubkinds, derivationId, ensureLearnerRow, eraseOriginal,
+  backfillCatalog, countCatalogSubkinds, derivationId, ensureLearnerRow, type FlowDirectory,
   iterateObjectCatalog, learnerId, listObjectCatalogHeads, readActiveMemoryHoldTargets, readEdgeDirectory,
   readFlowDirectory, readInteractiveCheckEvidence, readObjectCatalog, readSupersedingFacts, revalidateManifest,
-  storeSettledValue, type Db, type DbTransaction, type FactId, type JsonObject, type Tick,
+  storeSettledValue, type Db, type DbTransaction, type FactId, type JsonObject, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { factSubmittedAt } from '@mangekyo/module-activity/views/today-values';
 import { parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
@@ -14,13 +14,13 @@ import {
 import { collectCompressionInputs, selectCompressionMotif } from '@mangekyo/module-plan/views/fire-compression';
 import { expect } from 'vitest';
 import {
-  conceptAsset, holdSeed, lockedWrite, mapIds, mutateFactAccess, seedFactRows, seedStudioFact, studioPgTest,
-  type StudioFactSeed,
+  conceptAsset, eraseStudioFact, holdSeed, lockedWrite, mapIds, mutateFactAccess, seedFactRows,
+  seedStudioFact, studioPgTest, type StudioFactSeed,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { projectReceipt } from '../../core/capture-receipt.ts';
 import { storageRead, studioLearner } from '../../core/identity.ts';
 import {
-  authoringWitnesses, loadAuthorizedRecordFlowSnapshot, loadFlowDirectorySnapshot,
+  authoringWitnesses, loadAuthorizedRecordFlowSnapshot, loadFlowDirectorySnapshot, type FlowDirectoryOptions,
 } from '../../core/record-flow.ts';
 import { queryCurrentMemoryClaims } from '../../knowledge/claim-evidence.ts';
 import { questionBankSnapshot } from '../../knowledge/iqdb-read.ts';
@@ -37,50 +37,59 @@ const edgeData = (
   kind: string, from: ReturnType<typeof ep>, to: ReturnType<typeof ep>, extra: Record<string, unknown> = {},
 ) => ({ kind, scope: 'textbook', from, to, sourceUses: [from.sourceUse, to.sourceUse], ...extra });
 const idsOf = (rows: readonly { id: string }[]) => rows.map(r => r.id);
-const eraseIds = (db: Db, key: string, root: FactId, ids: FactId[] = [root]) => eraseOriginal(
-  db, scope, { actor: 'learner', confirmed: true, requestId: commandId(id(key)), root, expectedRev: 1 },
-  async () => ({ ids, commandTypes: [], hasObject: false }), async () => {},
-);
+const block = (id: string, body: JsonObject) => ({ id, parentId: null, body });
+const wholeMaterial = (id: FactId) => ({
+  fact: { learner: studioLearner, id, rev: 1 }, type: 'activity.textMaterial', anchor: { kind: 'whole' },
+});
+const teaching = { purpose: 'teaching' } as const;
+const withSlots = { includeDerivations: FLOW_DERIVATION_SLOT_TYPES };
+const directory = (tx: ReadTransaction, directory: FlowDirectory, options?: Omit<FlowDirectoryOptions, 'directory'>) =>
+  loadFlowDirectorySnapshot(tx, { ...teaching, directory, ...options });
+const relatedQuestions = (paperId: FactId, sourceQuestionId: FactId, concept: FactId) => ({
+  nearMiss: { nearMiss: { paperId, sourceQuestionId } },
+  backtrace: { backtrace: { paperId, conceptIds: [concept], questionIds: [sourceQuestionId] } },
+});
+const manifest = (tick: Tick, ids: readonly FactId[], mode: 'pinned' | 'following' = 'pinned') => ({
+  version: 1 as const, learner: studioLearner, ...teaching, gatherTick: tick,
+  inputs: ids.map(id => ({ kind: 'fact' as const, id, rev: 1, mode, accessEpoch: '0' as Tick })),
+});
 const publishSlot = (
   tx: DbTransaction, tick: Tick, derivKey: string, slotType: string, key: string,
   deriver: string, scopeObj: JsonObject, value: JsonObject, inputIds: readonly FactId[],
 ) => storeSettledValue(tx, tick, {
   kind: 'publish', id: derivationId(id(derivKey)), previous: null, key, slotType, deriver, scope: scopeObj, value,
-  manifest: {
-    version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
-    inputs: inputIds.map(fid => ({ kind: 'fact', id: fid, rev: 1, mode: 'pinned', accessEpoch: '0' as Tick })),
-  },
+  manifest: manifest(tick, inputIds),
 }, { onSlotChanged: async () => {} });
 
 async function rebuildShadow(db: Db) {
   await db.query('SELECT shadow_queue($1, clock) FROM learners WHERE id=$1', [studioLearner]);
-  const w = (await db.query<{ id: string; generation: string }>(
-    `SELECT id, generation::text FROM work WHERE learner_id=$1
+  const result = await db.query(
+    `SELECT rebuild_shadow(learner_id,id,generation) AS ok FROM work WHERE learner_id=$1
       AND slot_type='kernel.projectionShadow' AND state='ready' ORDER BY generation DESC LIMIT 1`, [studioLearner],
-  )).rows[0]!;
-  const ok = (await db.query<{ ok: boolean }>(
-    'SELECT rebuild_shadow($1,$2,$3) ok', [studioLearner, w.id, w.generation],
-  )).rows[0]!.ok;
-  expect(ok).toBe(true);
+  );
+  expect(result.rows).toEqual([{ ok: true }]);
 }
 
-const countTable = async (db: Db, sql: string, params: readonly string[] = [studioLearner]) =>
-  (await db.query<{ c: number }>(sql, params)).rows[0]!.c;
+const countTable = async (db: Db, table: 'object_head' | 'object_edge', target?: FactId) => {
+  const match = table === 'object_head' ? 'object_id=$2' : '(from_id=$2 OR to_id=$2)';
+  const sql = `SELECT count(*)::int AS c FROM ${table} WHERE learner_id=$1${target ? ' AND ' + match : ''}`;
+  return (await db.query<{ c: number }>(sql, target ? [studioLearner, target] : [studioLearner])).rows[0]!.c;
+};
 
-async function checkBankDirectory(db: Db, question: FactId, edge: FactId, absent?: FactId) {
-  const purpose = 'teaching';
-  const directory = { questions: [question] };
-  const related = new Set<string>([question, edge, conceptId]);
+const question = id('source');
+const targeted = { questions: [question] };
+const related = new Set<string>([question, id('target'), conceptId]);
+async function checkBankDirectory(db: Db, absent?: FactId) {
   await db.snapshot(scope, async tx => {
-    const full = await questionBankSnapshot(tx, { purpose });
+    const full = await questionBankSnapshot(tx, teaching);
     expect([full.conceptsFor(question), absent ? full.snapshots.has(absent) : false]).toEqual([[conceptId], false]);
-    for (const group of ['bank' as const, directory]) {
-      const slice = await questionBankSnapshot(tx, { purpose, directory: group });
+    for (const directory of ['bank', targeted] as const) {
+      const slice = await questionBankSnapshot(tx, { ...teaching, directory });
       expect([slice.conceptsFor(question), [...slice.snapshots.keys()]]).toEqual([
         full.conceptsFor(question), [...full.snapshots.keys()].filter(k => related.has(k)),
       ]);
     }
-    const named = await questionBankSnapshot(tx, { purpose, directory: 'names' });
+    const named = await questionBankSnapshot(tx, { ...teaching, directory: 'names' });
     expect([
       named.snapshots.has(conceptId), named.snapshots.has(question), absent ? named.snapshots.has(absent) : false,
     ]).toEqual([true, false, false]);
@@ -89,37 +98,32 @@ async function checkBankDirectory(db: Db, question: FactId, edge: FactId, absent
 
 studioPgTest('MAN-642 题库目录和定向选题只打开获准关系，空选择、暂缓与失权不回退到完整记录流', async db => {
   await linkedQuestion(await fixture(db));
-  const question = id('source');
-  const edge = id('target');
-  await checkBankDirectory(db, question, edge);
+  await checkBankDirectory(db);
   await db.snapshot(scope, async tx => {
-    const directory = { questions: [question] };
-    for (const target of [question, edge, conceptId]) {
-      expect((await questionBankSnapshot(tx, { purpose: 'teaching', directory }, new Set([target])))
-        .conceptsFor(question)).toEqual([]);
+    for (const target of related) {
+      const held = await questionBankSnapshot(tx, { ...teaching, directory: targeted }, new Set([target]));
+      expect(held.conceptsFor(question)).toEqual([]);
     }
-    expect((await questionBankSnapshot(tx, { purpose: 'teaching', directory: { questions: [] } })).snapshots.size)
-      .toBe(0);
+    const empty = await questionBankSnapshot(tx, { ...teaching, directory: { questions: [] } });
+    expect(empty.snapshots.size).toBe(0);
   });
-  await mutateFactAccess(db, conceptId, { purpose: ['storage'], bumpEpoch: true });
-  expect((await db.snapshot(scope, tx => questionBankSnapshot(tx, { purpose: 'teaching', directory: 'bank' })))
-    .conceptsFor(question)).toEqual([]);
+  await mutateFactAccess(db, conceptId, { purpose: STORE, bumpEpoch: true });
+  const revoked = await db.snapshot(scope, tx => questionBankSnapshot(tx, { ...teaching, directory: 'bank' }));
+  expect(revoked.conceptsFor(question)).toEqual([]);
 });
 
 studioPgTest('MAN-642 擦除与重建代未追平窗口回退原账本保持题库目录完整', async db => {
   const ctx = await fixture(db);
   await linkedQuestion(ctx);
-  const question = id('source');
-  const edge = id('target');
   const erased = id('erased-concept');
   await ctx.createConcept('erased-concept', erased, '临时概念');
-  const before = await db.snapshot(scope, tx => questionBankSnapshot(tx, { purpose: 'teaching', directory: 'names' }));
+  const before = await db.snapshot(scope, tx => questionBankSnapshot(tx, { ...teaching, directory: 'names' }));
   expect(before.snapshots.has(erased)).toBe(true);
-  await eraseIds(db, 'erase-concept', erased);
-  expect(await countTable(db, 'SELECT count(*)::int AS c FROM object_edge WHERE learner_id=$1')).toBe(0);
-  await checkBankDirectory(db, question, edge, erased);
+  await eraseStudioFact(db, erased, id('erase-concept'));
+  expect(await countTable(db, 'object_edge')).toBe(0);
+  await checkBankDirectory(db, erased);
   await rebuildShadow(db);
-  await checkBankDirectory(db, question, edge, erased);
+  await checkBankDirectory(db, erased);
 });
 
 studioPgTest('MAN-643 Kagami 投影目录、货架/边/证据/覆盖点查在投影态、擦除回退与撤权下严格等价', async db => {
@@ -139,20 +143,13 @@ studioPgTest('MAN-643 Kagami 投影目录、货架/边/证据/覆盖点查在投
       [pageId, 'content.textbookPage', {
         title: '微积分笔记', basis: [{ id: matId, rev: 1, type: 'activity.textMaterial', epoch: '0' }],
         blocks: [
-          { id: 'b1', parentId: null, body: { kind: 'text', text: '定义' } },
-          { id: 'b2', parentId: null, body: { kind: 'text', text: '新版定义' } },
+          block('b1', { kind: 'text', text: '定义' }),
+          block('b2', { kind: 'text', text: '新版定义' }),
         ],
       }, USE, { sticky: true }],
       [refPageId, 'content.textbookPage', {
         title: '引用页',
-        blocks: [{
-          id: 'r1', parentId: null, body: {
-            kind: 'reference', role: 'citation', target: {
-              fact: { learner: studioLearner, id: refMatId, rev: 1 },
-              type: 'activity.textMaterial', anchor: { kind: 'whole' },
-            },
-          },
-        }],
+        blocks: [block('r1', { kind: 'reference', role: 'citation', target: wholeMaterial(refMatId) })],
       }, USE],
       [noteId, 'activity.organizerNote', { title: '手记', markdown: '注', materialId: null }, USE],
       [turnId, 'activity.studyTurn', { sessionId: turnId, answer: '求助' }, USE],
@@ -188,13 +185,13 @@ studioPgTest('MAN-643 Kagami 投影目录、货架/边/证据/覆盖点查在投
     },
   };
 
+  const structural = { state: 'structural' as const, sourceTypes: ['content.textbookPage'], ...teaching };
+  const basis = { anchors: [matId], direction: 'in' as const, relations: ['basis'] };
   const verify = async (hasErased: boolean, uncovered = false) => db.snapshot(scope, async tx => {
     const [full, shelf, primer] = await Promise.all([
-      loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'teaching' }),
-      loadFlowDirectorySnapshot(tx, {
-        purpose: 'teaching', directory: { textbookShelf: [pageId] }, includeDerivations: ['activity.teachingFeedback'],
-      }),
-      loadFlowDirectorySnapshot(tx, { purpose: 'teaching', directory: { conceptPrimer: [conceptId] } }),
+      loadAuthorizedRecordFlowSnapshot(tx, teaching),
+      directory(tx, { textbookShelf: [pageId] }, { includeDerivations: ['activity.teachingFeedback'] }),
+      directory(tx, { conceptPrimer: [conceptId] }),
     ]);
     const shelfView = projectTextbookShelf(shelf.snap, pageId);
     expect([
@@ -206,11 +203,10 @@ studioPgTest('MAN-643 Kagami 投影目录、货架/边/证据/覆盖点查在投
       projectTextbookShelf(full.snap, pageId), 1, true, false, true, [edgeId, edgeNew, noteEdge, turnEdge].sort(),
     ]);
 
-    const st = { state: 'structural' as const, sourceTypes: ['content.textbookPage'], purpose: 'teaching' };
-    const stIds = (q: Omit<Parameters<typeof readEdgeDirectory>[1], 'state' | 'sourceTypes' | 'purpose'>) =>
-      readEdgeDirectory(tx, { ...st, ...q }).then(idsOf);
+    const stIds = (q: Omit<Parameters<typeof readEdgeDirectory>[1], keyof typeof structural>) =>
+      readEdgeDirectory(tx, { ...structural, ...q }).then(idsOf);
     for (const [q, expected] of [
-      [{ anchors: [matId], direction: 'in', relations: ['basis'] }, [pageId]],
+      [basis, [pageId]],
       [{ anchors: [refMatId], direction: 'in', relations: ['references'] }, [refPageId]],
       [{ anchors: [refPageId], direction: 'out', relations: ['references'] }, [refPageId]],
       [{ anchors: [pageId], direction: 'out', relations: ['references'] }, []],
@@ -218,7 +214,9 @@ studioPgTest('MAN-643 Kagami 投影目录、货架/边/证据/覆盖点查在投
         { anchors: [matId, refPageId], direction: 'both', relations: ['basis', 'references'] },
         [pageId, refPageId].sort(),
       ],
-    ] as const) expect(await stIds(q as Parameters<typeof stIds>[0])).toEqual(expected);
+    ] satisfies [Parameters<typeof stIds>[0], FactId[]][]) {
+      expect(await stIds(q)).toEqual(expected);
+    }
     if (uncovered) {
       await expect(stIds({ anchors: [matId], direction: 'in', relations: ['redirect'] })).rejects.toThrow();
       await expect(stIds({ anchors: [matId], direction: 'in' })).rejects.toThrow();
@@ -243,22 +241,19 @@ studioPgTest('MAN-643 Kagami 投影目录、货架/边/证据/覆盖点查在投
   });
 
   await backfillCatalog(db, scope);
-  expect(await countTable(db, 'SELECT count(*)::int AS c FROM object_edge WHERE learner_id=$1')).toBeGreaterThan(0);
+  expect(await countTable(db, 'object_edge')).toBeGreaterThan(0);
   await verify(true);
-  await eraseIds(db, 'erase-p6', erased);
-  expect(await countTable(db, 'SELECT count(*)::int AS c FROM object_edge WHERE learner_id=$1')).toBe(0);
+  await eraseStudioFact(db, erased, id('erase-p6'));
+  expect(await countTable(db, 'object_edge')).toBe(0);
   await verify(false, true);
   await rebuildShadow(db);
   await verify(false);
-  await mutateFactAccess(db, pageId, { purpose: ['storage'], bumpEpoch: true });
+  await mutateFactAccess(db, pageId, { purpose: STORE, bumpEpoch: true });
   await db.snapshot(scope, async tx => {
     expect([
       idsOf(await readObjectCatalog(tx, { types: ['content.textbookPage'], purpose: 'teaching' })),
       idsOf(await readObjectCatalog(tx, { types: ['content.textbookPage'], purpose: 'storage' })).sort(),
-      await readEdgeDirectory(tx, {
-        anchors: [matId], direction: 'in', relations: ['basis'], state: 'structural',
-        sourceTypes: ['content.textbookPage'], purpose: 'teaching',
-      }),
+      await readEdgeDirectory(tx, { ...structural, ...basis }),
     ]).toEqual([[refPageId], [pageId, refPageId].sort(), []]);
   });
 });
@@ -275,7 +270,7 @@ studioPgTest('MAN-643 P6-b 扩展子图/JSON目录与撤权不复活、高扇出
   await ctx.createConcept('fanout-root', fanoutRoot, '高扇出源');
   await ctx.savePaper('p6b-paper', paper, [linked]);
   const fanoutNodes = Array.from({ length: 12 }, (_, i) => id(`fanout-node-${i}`));
-  const fanoutEdges = Array.from({ length: 12 }, (_, i) => id(`fanout-edge-${i}`));
+  const fanoutEdges = fanoutNodes.map((_, i) => id(`fanout-edge-${i}`));
   await lockedWrite(db, (tx, tick) => seedFactRows(tx, tick, [
     [q2, 'content.asset', { kind: 'question', title: '变式题', blocks: [] }, USE],
     [vEdge, 'content.knowledgeEdge',
@@ -300,39 +295,27 @@ studioPgTest('MAN-643 P6-b 扩展子图/JSON目录与撤权不复活、高扇出
         edgeData('related_to', ep('concept', fanoutRoot), ep('concept', fNode), { scope: 'fanout' }), USE],
     ]),
   ]));
-  const staleManifest = {
-    version: 1 as const, learner: studioLearner, purpose: 'teaching', gatherTick: '1' as Tick,
-    inputs: [{ kind: 'fact' as const, id: q1, rev: 1, mode: 'following' as const, accessEpoch: '0' as Tick }],
-  };
+  const staleManifest = manifest('1' as Tick, [q1], 'following');
+  const { nearMiss, backtrace } = relatedQuestions(paper, q1, conceptId);
   const checkParity = async (hasFanout: boolean) => db.snapshot(scope, async tx => {
-    const held = new Set<string>([holdTarget]);
+    const excludedIds = new Set<string>([holdTarget]);
+    const restricted = { excludedIds, ...withSlots, propagateHolds: true };
     const [full, plan, mem, mine, recSnap, nm, bt] = await Promise.all([
-      loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage', excludedIds: held }),
-      loadFlowDirectorySnapshot(tx, {
-        purpose: 'storage', directory: 'planning', includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
-        propagateHolds: true, excludedIds: held,
-      }),
-      loadFlowDirectorySnapshot(tx, { purpose: 'teaching', directory: 'memorize' }),
-      loadFlowDirectorySnapshot(tx, { purpose: 'teaching', directory: 'livingMine' }),
-      loadFlowDirectorySnapshot(tx, {
-        directory: { records: [q1] }, includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
-        snapshotRevalidate: true, propagateHolds: true, excludedIds: held,
-      }),
-      loadFlowDirectorySnapshot(tx, {
-        purpose: 'teaching', directory: { nearMiss: { paperId: paper, sourceQuestionId: q1 } },
-      }),
-      loadFlowDirectorySnapshot(tx, {
-        purpose: 'storage', directory: { backtrace: { paperId: paper, conceptIds: [conceptId], questionIds: [q1] } },
-      }),
+      loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage', excludedIds }),
+      directory(tx, 'planning', { ...restricted, purpose: 'storage' }),
+      directory(tx, 'memorize'),
+      directory(tx, 'livingMine'),
+      loadFlowDirectorySnapshot(tx, { ...restricted, directory: { records: [q1] }, snapshotRevalidate: true }),
+      directory(tx, nearMiss),
+      directory(tx, backtrace, { purpose: 'storage' }),
     ]);
+    for (const [view, expected] of [
+      [mem, [attempt, conceptId]], [mine, [note, attempt]], [nm, [q2, attempt]], [bt, [q2, attempt, paper]],
+    ] as const) expect([...view.snap.factsById.keys()]).toEqual(expect.arrayContaining([...expected]));
     expect([
       plan.snap.factsById.has(bulkPage), plan.snap.factsById.has(conceptId), plan.snap.factsById.has(fanoutRoot),
       plan.snap.suppressedConceptTitles,
       (await readEdgeDirectory(tx, { anchors: [fanoutRoot], purpose: 'teaching' })).length,
-      mem.snap.factsById.has(attempt) && mem.snap.factsById.has(conceptId),
-      mine.snap.factsById.has(note) && mine.snap.factsById.has(attempt),
-      nm.snap.factsById.has(q2) && nm.snap.factsById.has(attempt),
-      bt.snap.factsById.has(q2) && bt.snap.factsById.has(attempt) && bt.snap.factsById.has(paper),
       projectRecordFlow(q1, recSnap.snap), summarizeRecordFlowForList([q1], recSnap.snap),
       idsOf(await readObjectCatalog(tx, {
         types: ['activity.workbookPresentation'], purpose: 'storage', jsonField: [['paper', 'id'], paper],
@@ -340,7 +323,7 @@ studioPgTest('MAN-643 P6-b 扩展子图/JSON目录与撤权不复活、高扇出
       idsOf(await readObjectCatalog(tx, { types: ['companion.claim'], order: 'id_desc', beforeId: c3 })),
       idsOf(await queryCurrentMemoryClaims(tx, {})), idsOf(await queryCurrentMemoryClaims(tx, { learner: true })),
     ]).toEqual([
-      false, true, hasFanout, full.snap.suppressedConceptTitles, hasFanout ? 12 : 0, true, true, true, true,
+      false, true, hasFanout, full.snap.suppressedConceptTitles, hasFanout ? 12 : 0,
       projectRecordFlow(q1, full.snap), summarizeRecordFlowForList([q1], full.snap),
       [pres], [c2, c1], [c3], [c3, c2],
     ]);
@@ -348,29 +331,22 @@ studioPgTest('MAN-643 P6-b 扩展子图/JSON目录与撤权不复活、高扇出
 
   await backfillCatalog(db, scope);
   await checkParity(true);
-  await mutateFactAccess(db, q1, { purpose: ['storage'], bumpEpoch: true });
-  await db.snapshot(scope, async tx => {
-    expect([
-      (await revalidateManifest(tx, staleManifest, 'teaching')).kind === 'valid',
-      (await loadFlowDirectorySnapshot(tx, {
-        purpose: 'teaching', directory: { nearMiss: { paperId: paper, sourceQuestionId: q1 } },
-      })).snap.factsById.has(q1),
-    ]).toEqual([false, false]);
-  });
-  await mutateFactAccess(db, q1, { purpose: USE, bumpEpoch: true });
-  expect((await db.snapshot(scope, tx => revalidateManifest(tx, staleManifest, 'teaching'))).kind).not.toBe('valid');
+  for (const purpose of [STORE, USE]) {
+    await mutateFactAccess(db, q1, { purpose, bumpEpoch: true });
+    await db.snapshot(scope, async tx => {
+      expect((await revalidateManifest(tx, staleManifest, 'teaching')).kind).not.toBe('valid');
+      if (purpose === STORE) expect((await directory(tx, nearMiss)).snap.factsById.has(q1)).toBe(false);
+    });
+  }
 
-  await eraseIds(db, 'erase-fanout', fanoutRoot, [fanoutRoot, ...fanoutEdges]);
+  await eraseStudioFact(db, fanoutRoot, id('erase-fanout'), { ids: [fanoutRoot, ...fanoutEdges] });
   await checkParity(false);
   await rebuildShadow(db);
   await backfillCatalog(db, scope);
   await checkParity(false);
-  const headCount = await countTable(db,
-    'SELECT count(*)::int AS c FROM object_head WHERE learner_id=$1 AND object_id=$2', [studioLearner, fanoutRoot]);
-  const edgeCount = await countTable(db,
-    'SELECT count(*)::int AS c FROM object_edge WHERE learner_id=$1 AND (from_id=$2 OR to_id=$2)',
-    [studioLearner, fanoutRoot]);
-  expect(headCount + edgeCount).toBe(0);
+  for (const table of ['object_head', 'object_edge'] as const) {
+    expect(await countTable(db, table, fanoutRoot)).toBe(0);
+  }
 });
 
 studioPgTest('MAN-643 P6-b R1 缺陷闭环：livingMine 原件/FIR 压缩/变式同族与 covered-ledger 严格等价', async db => {
@@ -416,14 +392,7 @@ studioPgTest('MAN-643 P6-b R1 缺陷闭环：livingMine 原件/FIR 压缩/变式
         [imgMat, 'activity.textMaterial', { title: '配图原件', text: '图源' }, USE],
         [imgPage, 'activity.workspaceEntry', {
           kind: 'page', title: '配图页', body: '', tags: [], links: [], basis: [],
-          blocks: [{
-            id: 'img-1', parentId: null, body: {
-              kind: 'image', alt: '图', source: {
-                fact: { learner: studioLearner, id: imgMat, rev: 1 },
-                type: 'activity.textMaterial', anchor: { kind: 'whole' },
-              },
-            },
-          }],
+          blocks: [block('img-1', { kind: 'image', alt: '图', source: wholeMaterial(imgMat) })],
         }, USE],
         ...([[n1, '笔记1'], [n2, '笔记2'], [n3, '笔记3']] as const).map(([nid, t]): StudioFactSeed => [
           nid, 'activity.organizerNote', { title: t, markdown: t, source: { id: noteMat, title: '笔记原件' } }, USE,
@@ -461,10 +430,7 @@ studioPgTest('MAN-643 P6-b R1 缺陷闭环：livingMine 原件/FIR 压缩/变式
         [kcAppeal, 'learner.workbookAppealGrade', {
           paperId: kcPaper, attemptId: kcAtt, attemptRev: 1, itemId: 'item-kc', verdict: 'correct',
           resolvedAt: '2026-05-06T00:00:00.000Z',
-          basis: {
-            version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
-            inputs: [{ kind: 'fact', id: kcAtt, rev: 1, mode: 'pinned', accessEpoch: '0' }],
-          },
+          basis: manifest(tick, [kcAtt]),
         }, USE],
         [kcReb, 'learner.cognitiveRebuttal', {
           conceptId: kcC, targetSubmissionId: kcAtt, declaredAt: '2026-05-06T01:00:00Z', reason: '复核',
@@ -495,7 +461,7 @@ studioPgTest('MAN-643 P6-b R1 缺陷闭环：livingMine 原件/FIR 压缩/变式
       }, [motifC]);
     });
   });
-  await eraseIds(db, 'r1-erase', erasedC);
+  await eraseStudioFact(db, erasedC, id('r1-erase'));
   const runCompression = (snap: FlowGraphSnapshot, now: string) => {
     let lastOpenedAt = '';
     for (const fact of snap.factsById.values()) {
@@ -512,28 +478,28 @@ studioPgTest('MAN-643 P6-b R1 缺陷闭环：livingMine 原件/FIR 压缩/变式
   };
   const captureAll = () => db.snapshot(scope, async tx => {
     const asOf = '2026-06-01T00:00:00Z';
-    const [mineIds, planIds, memIds, recIds, nmIds, btIds] = (await Promise.all([
-      readFlowDirectory(tx, 'livingMine', 'teaching'),
-      readFlowDirectory(tx, 'planning', 'teaching'),
-      readFlowDirectory(tx, 'memorize', 'teaching'),
-      readFlowDirectory(tx, { records: [kcC] }, 'teaching'),
-      readFlowDirectory(tx, { nearMiss: { paperId: nmPaper, sourceQuestionId: q0 } }, 'teaching'),
-      readFlowDirectory(tx, { backtrace: { paperId: nmPaper, conceptIds: [kcC], questionIds: [q0] } }, 'teaching'),
-    ])).map(idsOf) as [string[], string[], string[], string[], string[], string[]];
+    const { nearMiss, backtrace } = relatedQuestions(nmPaper, q0, kcC);
+    const readIds = (dir: FlowDirectory) => readFlowDirectory(tx, dir, 'teaching').then(idsOf);
+    const [mineIds, planIds, memIds, recIds, nmIds, btIds] = await Promise.all([
+      readIds('livingMine'),
+      readIds('planning'),
+      readIds('memorize'),
+      readIds({ records: [kcC] }),
+      readIds(nearMiss),
+      readIds(backtrace),
+    ]);
     const [full, planSnap, memSnap, mineSnap, nmSnap] = await Promise.all([
-      loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'teaching' }),
-      loadFlowDirectorySnapshot(tx, {
-        purpose: 'teaching', directory: 'planning', includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
-      }),
-      loadFlowDirectorySnapshot(tx, {
-        purpose: 'teaching', directory: 'memorize', includeDerivations: FLOW_DERIVATION_SLOT_TYPES,
-      }),
-      loadFlowDirectorySnapshot(tx, { purpose: 'teaching', directory: 'livingMine' }),
-      loadFlowDirectorySnapshot(tx, {
-        purpose: 'teaching', directory: { nearMiss: { paperId: nmPaper, sourceQuestionId: q0 } },
-      }),
+      loadAuthorizedRecordFlowSnapshot(tx, teaching),
+      directory(tx, 'planning', withSlots),
+      directory(tx, 'memorize', withSlots),
+      directory(tx, 'livingMine'),
+      directory(tx, nearMiss),
     ]);
     const fullComp = runCompression(full.snap, asOf);
+    for (const { snap } of [planSnap, memSnap]) {
+      expect(runCompression(snap, asOf)).toEqual(fullComp);
+      expect(projectRecordFlow(motifC, snap)?.mastery.beliefState).toBe('prior_belief');
+    }
     const nmEdges = [...nmSnap.snap.factsById.values()]
       .filter(f => f.type === 'content.knowledgeEdge')
       .map(f => ({ id: f.id as FactId, edge: parseKnowledgeEdge(f.data) }));
@@ -545,14 +511,11 @@ studioPgTest('MAN-643 P6-b R1 缺陷闭环：livingMine 原件/FIR 压缩/变式
       gatherCompressionCandidates(mineSnap.snapshots, 'teaching').find(c => c.targetId === noteMat)?.targetTitle,
       authoringWitnesses(mineSnap.snapshots, [n1, n2, n3, noteMat]).map(w => w.id),
       [fullComp.lastOpenedAt, fullComp.selection?.motifConceptId, fullComp.selection?.coveredCount],
-      [runCompression(planSnap.snap, asOf), runCompression(memSnap.snap, asOf)],
-      [projectRecordFlow(motifC, planSnap.snap)?.mastery.beliefState,
-        projectRecordFlow(motifC, memSnap.snap)?.mastery.beliefState],
       Boolean(hit && [q2, q3].includes(hit.questionId)),
       btIds, planIds, recIds,
     ]).toEqual([
       true, false, '笔记原件', expect.arrayContaining([noteMat]),
-      ['2026-05-10T00:00:00.000Z', motifC, 3], [fullComp, fullComp], ['prior_belief', 'prior_belief'], true,
+      ['2026-05-10T00:00:00.000Z', motifC, 3], true,
       expect.arrayContaining([q0, q1, q2, q3, ve01, ve23, btPaper2, btAtt2, kcPaper, kcAtt, kcAppeal, intakeMat]),
       expect.arrayContaining([imgPage, imgMat, studyRec]),
       expect.arrayContaining([kcPaper, kcAtt, kcAppeal, kcReb, kcHelp, intakeMat]),
@@ -563,11 +526,11 @@ studioPgTest('MAN-643 P6-b R1 缺陷闭环：livingMine 原件/FIR 压缩/变式
     return { mine: mineIds, plan: planIds, mem: memIds, rec: recIds, nm: nmIds, bt: btIds };
   });
   await backfillCatalog(db, scope);
-  expect(await countTable(db, 'SELECT count(*)::int AS c FROM object_head WHERE learner_id=$1')).toBeGreaterThan(0);
+  expect(await countTable(db, 'object_head')).toBeGreaterThan(0);
   const coveredRes = await captureAll();
   await db.query('DELETE FROM object_head WHERE learner_id=$1', [studioLearner]);
-  expect([await countTable(db, 'SELECT count(*)::int AS c FROM object_head WHERE learner_id=$1'), await captureAll()])
-    .toEqual([0, coveredRes]);
+  expect(await countTable(db, 'object_head')).toBe(0);
+  expect(await captureAll()).toEqual(coveredRes);
   await backfillCatalog(db, scope);
   expect(await captureAll()).toEqual(coveredRes);
 });

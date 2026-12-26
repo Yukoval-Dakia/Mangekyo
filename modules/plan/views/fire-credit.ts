@@ -9,6 +9,7 @@ export type VerifiedPrereqEdge = {
 };
 export type SynthesisStepEvidence = {
   readonly submissionId: string; readonly submissionRev: number;
+  readonly occurredAt?: string;
   readonly conceptId: string; readonly conceptLabel?: string;
   readonly outcome: 'correct' | 'partial' | 'incorrect' | 'unknown';
   readonly helpLevel: 'independent' | 'hinted' | 'solution_seen' | 'unknown';
@@ -38,6 +39,7 @@ export type FirePrereqCredit = {
 };
 export type FireUpwardFailureNotice = {
   readonly prereqConceptId: string; readonly higherConceptId: string; readonly edgeId: string;
+  readonly stepIds: readonly string[];
   readonly submissionId: string; readonly submissionRev: number; readonly rationale: string;
 };
 export type FireCreditSummary = {
@@ -55,7 +57,7 @@ export function propagationLinks(edges: readonly VerifiedPrereqEdge[]) {
   const bestEdges = new Map<string, EdgeLink>();
   for (const { edgeId, kind, fromConceptId: from, toConceptId: to, verified, weight } of edges) {
     const w = clamp(weight ?? 1, 0, 1);
-    if (!verified || !isPropagatingKind(kind) || !from || !to || from === to || w <= 0) continue;
+    if (!verified || !isPropagatingKind(kind) || !from || !to || from === to || !Number.isFinite(w) || w <= 0) continue;
     const [prereqId, higherId] = kind === 'encompasses' ? [to, from] : [from, to];
     const effW = kind === 'subskill_of' ? roundTo(w * 0.35, 4) : w;
     const key = `${prereqId}\0${higherId}`;
@@ -86,34 +88,57 @@ export function computeFireCredit(input: FireCreditInput): FireCreditSummary {
   const skippedEvidenceIds: string[] = [];
   const triggeredBlocks = new Set<string>();
   const upwardFailureNotices: FireUpwardFailureNotice[] = [];
-  const seenSub = new Set<string>();
   const labelOf = (id: string, fallback?: string) => fallback ?? input.conceptLabels?.[id] ?? id;
 
-  for (const ev of [...input.evidence].sort((a, b) => a.conceptId.localeCompare(b.conceptId) ||
-    a.submissionId.localeCompare(b.submissionId))) {
-    const subKey = `${ev.submissionId}\0${ev.conceptId}`;
-    if (seenSub.has(subKey)) continue;
-    seenSub.add(subKey);
-    if (ev.outcome === 'incorrect' && ev.helpLevel === 'independent') {
-      blockedSet.add(ev.conceptId);
-      for (const { edgeId, higherId } of byPrereq.get(ev.conceptId) ?? []) {
+  // 只以本次获准读取的修订为准。先收齐每份提交中的反证，再计算任何方向的贡献。
+  const eligible: { ev: SynthesisStepEvidence; steps: string[]; factor: number }[] = [];
+  const mistakes: SynthesisStepEvidence[] = [];
+  const submissions = Map.groupBy(input.evidence, ev => ev.submissionId);
+  for (const id of [...submissions.keys()].sort()) {
+    const items = submissions.get(id)!;
+    const rev = items.reduce((best, ev) => Math.max(best, ev.submissionRev), 0);
+    const current = items.filter(ev => ev.submissionRev === rev);
+    const groups = Map.groupBy(current, ev => ev.conceptId);
+    for (const cid of [...groups.keys()].sort()) {
+      const group = groups.get(cid)!;
+      const wrong = group.filter(ev => ev.outcome === 'incorrect' && ev.helpLevel === 'independent');
+      if (!wrong.length) {
+        const best = group.flatMap(ev => {
+          const steps = eligibleSteps(ev)?.sort();
+          if (!steps) return [];
+          const total = Math.max(steps.length, finiteOr(ev.totalSteps, steps.length));
+          const factor = decay * steps.length / total * (ev.referencePeek ? 0.35 : 1);
+          return [{ ev, steps, factor }];
+        }).sort((a, b) => b.factor - a.factor || a.steps.join('\0').localeCompare(b.steps.join('\0')))[0];
+        if (best) eligible.push(best);
+        else skippedEvidenceIds.push(id);
+        continue;
+      }
+      const stepIds = [...new Set(wrong.flatMap(row => row.stepIds))].sort();
+      mistakes.push({ ...wrong[0]!, stepIds });
+      skippedEvidenceIds.push(id);
+    }
+  }
+  // 对齐 cognition@6.1 的连续两次独立验证。一次提交只占一个位置，缺少可靠时间时保留反证。
+  const successes = Map.groupBy(eligible, ({ ev }) => ev.conceptId);
+  for (const [cid, failures] of Map.groupBy(mistakes, ev => ev.conceptId)) {
+    const latest = failures.reduce((at, ev) => Math.max(at, Date.parse(ev.occurredAt ?? '')), -Infinity);
+    const verified = successes.get(cid)?.filter(({ ev }) => !ev.referencePeek && Date.parse(ev.occurredAt ?? '') > latest);
+    if (verified && verified.length >= 2) continue;
+    blockedSet.add(cid);
+    for (const ev of failures) {
+      for (const { edgeId, higherId } of byPrereq.get(cid) ?? []) {
         upwardFailureNotices.push({
-          prereqConceptId: ev.conceptId, higherConceptId: higherId, edgeId,
-          submissionId: ev.submissionId, submissionRev: ev.submissionRev,
-          rationale: `独立练习「${labelOf(ev.conceptId, ev.conceptLabel)}」时出了错，「${labelOf(higherId)}」的掌握情况需要再看看，基础练习先保留。`,
+          prereqConceptId: cid, higherConceptId: higherId, edgeId,
+          submissionId: ev.submissionId, submissionRev: ev.submissionRev, stepIds: ev.stepIds,
+          rationale: `独立练习「${labelOf(cid, ev.conceptLabel)}」时出了错，「${labelOf(higherId)}」的掌握情况需要再看看，基础练习先保留。`,
         });
       }
-      skippedEvidenceIds.push(ev.submissionId);
-      continue;
     }
-    const steps = eligibleSteps(ev);
-    if (!steps) {
-      skippedEvidenceIds.push(ev.submissionId);
-      continue;
-    }
+  }
+  for (const { ev, steps, factor } of eligible) {
     const targets = byHigher.get(ev.conceptId);
     if (!targets?.length) continue;
-    const factor = decay * (steps.length / Math.max(steps.length, finiteOr(ev.totalSteps, steps.length))) * (ev.referencePeek ? 0.35 : 1);
     for (const { edgeId, kind, prereqId, weight } of targets) {
       if (blockedSet.has(prereqId)) {
         triggeredBlocks.add(prereqId);
@@ -135,20 +160,19 @@ export function computeFireCredit(input: FireCreditInput): FireCreditSummary {
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([prereqId, bucket]) => {
       const prereqLabel = labelOf(prereqId);
-      const pending = Math.max(0, Math.floor(finiteOr(input.pendingReviews ? (input.pendingReviews[prereqId] ?? 0) : 1, 0)));
+      const pending = Math.max(0, Math.floor(finiteOr(input.pendingReviews?.[prereqId], 0)));
       const savedReviews = Math.min(pending, Math.floor((bucket.total + 1e-9) / threshold));
-      const proofs = bucket.sources.map(s => `「${s.advancedLabel}」独立步骤(${s.stepIds.join('、')})`).join('；');
-      const action = savedReviews > 0 ? `抵扣「${prereqLabel}」${savedReviews} 道基础复习` : `为「${prereqLabel}」累计隐式续期信用 ${bucket.total}（暂未抵扣整道复习）`;
+      const proofs = [...new Set(bucket.sources.map(s => `「${s.advancedLabel}」`))].join('、');
       return {
         prereqConceptId: prereqId, prereqLabel, implicitCredit: bucket.total, savedReviews,
         beliefEffect: 'implicit_fire', promotesToObserved: false, sources: bucket.sources,
-        rationale: `基于已验证先修边与${proofs}，${action}（仅隐式减负，不替代独立掌握观测）。`,
+        rationale: `独立完成的${proofs}关联到「${prereqLabel}」，掌握情况仍需单独验证。`,
       };
     });
   const savedReviewCount = credits.reduce((sum, item) => sum + item.savedReviews, 0);
   return {
     savedReviewCount,
-    headline: savedReviewCount > 0 ? `今天为你省掉 ${savedReviewCount} 道基础复习` : '今日暂无可抵扣的基础复习',
+    headline: savedReviewCount > 0 ? `本轮最多可抵扣 ${savedReviewCount} 道基础复习` : '尚未确认本轮减量',
     credits, skippedEvidenceIds,
     ...(triggeredBlocks.size ? { blockedPrereqIds: [...triggeredBlocks].sort() } : {}),
     ...(upwardFailureNotices.length ? { upwardFailureNotices } : {}),
@@ -162,12 +186,14 @@ export function projectFireFreshnessEdges(summary: FireCreditSummary,
   const edgeById = new Map(edges.filter(e => e.verified && isPropagatingKind(e.kind)).map(e => [e.edgeId, e]));
   const byEdge = new Map<string, { appliedCredit: number; savedReviews: number; prereqId: string; higherId: string }>();
   for (const credit of summary.credits) {
+    let remaining = credit.savedReviews;
     for (const source of credit.sources) {
       if (!edgeById.has(source.edgeId)) continue;
       const cur = byEdge.get(source.edgeId) ?? { appliedCredit: 0, savedReviews: 0,
         prereqId: credit.prereqConceptId, higherId: source.advancedConceptId };
       cur.appliedCredit = roundTo(cur.appliedCredit + source.appliedCredit, 4);
-      cur.savedReviews = Math.max(cur.savedReviews, credit.savedReviews);
+      cur.savedReviews += remaining;
+      remaining = 0;
       byEdge.set(source.edgeId, cur);
     }
   }
@@ -175,12 +201,11 @@ export function projectFireFreshnessEdges(summary: FireCreditSummary,
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([edgeId, agg]) => {
       const edge = edgeById.get(edgeId)!;
-      const pct = Math.round(agg.appliedCredit * 100);
       return {
         edgeId, kind: edge.kind as FirePropagatingEdgeKind, fromConceptId: edge.fromConceptId, toConceptId: edge.toConceptId,
         prereqConceptId: agg.prereqId, higherConceptId: agg.higherId, appliedCredit: agg.appliedCredit, savedReviews: agg.savedReviews,
         promotesToObserved: false,
-        badgeLabel: agg.savedReviews > 0 ? `FIRe 隐式保鲜 +${pct}%（省 ${agg.savedReviews} 次基础复习）` : `FIRe 隐式保鲜 +${pct}%`,
+        badgeLabel: '独立练习关联了这个基础点',
       };
     });
 }

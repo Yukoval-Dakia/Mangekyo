@@ -5,7 +5,7 @@ import { isUlidToken } from './recall-budget.ts';
 
 export {
   claimEvidence, claimExpiry, claimId, ClaimInputError, claimRecord, claimRef, claimText,
-  matchesClaimEvidence, turnClaimWitness, type ClaimRef,
+  bindSteerRead, matchesClaimEvidence, turnClaimWitness, type ClaimRef, type SteerLocation,
 } from './claim-witness.ts';
 
 export const claimType = claim.type;

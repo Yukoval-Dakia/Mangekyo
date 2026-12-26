@@ -2,7 +2,7 @@ import { onboardingUndoKey, undoOnboarding } from './decisions.ts';
 import { randomUUID } from 'node:crypto';
 import {
   countCatalogSubkinds, createSseWriter, listFactIds, listFactsStatus, listLiveFactRows, listObjectCatalogHeads,
-  readEffectReceipt, readFactRevHistory, recordCompletedEffect,
+  commandId, factId, readEffectReceipt, readFactRevHistory, recordCompletedEffect, stableId,
   type CommandHooks, type Db, type DurableJobHandler,
   type FactId, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
@@ -10,7 +10,7 @@ import { effortForTask } from '@mangekyo/executor-llm-transport/routing';
 import type { CompletionTransport } from '@mangekyo/executor-llm-transport';
 import { isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
 import {
-  buildManualOnboardingPlan, parseOnboardingInput, parseOnboardingInterviewInput,
+  buildManualOnboardingPlan, manualDisciplines, onboardingSubjects, parseOnboardingInput, parseOnboardingInterviewInput,
   runOnboardingInterview, runOnboardingSkill, type OnboardingInterviewOutput,
 } from '@mangekyo/teaching/skills/onboarding-skill';
 import { researchSettingsType } from '@mangekyo/module-companion/views/research';
@@ -18,6 +18,7 @@ import { learnerPreferenceType } from '@mangekyo/module-learner/views/understand
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import goal from '@mangekyo/module-plan/facts/goal';
 import rule from '@mangekyo/module-plan/facts/rule';
+import { examClock } from '@mangekyo/module-plan/views/campaign-and-micro';
 import { readCarePauseStatus } from './care-pause.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import type { RoutePack } from './context.ts';
@@ -27,7 +28,7 @@ import {
   loadSettings, readWorkspaceAccess, syncWorkspaceRouteAuthorization, workspaceGrantRevision,
   type ProviderSettings,
 } from './settings.ts';
-import { prepareWorkspace, type ManifestEntry, type OnboardingModules } from './onboarding-workspace.ts';
+import { disciplineInput, prepareWorkspace, type ManifestEntry, type OnboardingModules } from './onboarding-workspace.ts';
 
 type Options = {
   hooks?: CommandHooks;
@@ -47,7 +48,10 @@ const EXISTING_RECORD_FACT_TYPES = [
   'activity.material', 'capture.source', 'activity.studyTurn', 'activity.workspaceEntry',
 ] as const;
 type OnboardingResult = {
-  applied: { goalId: FactId; disciplineCount: number; conceptCount: number; questionCount: number };
+  applied: {
+    goalId: FactId; disciplineCount: number; conceptCount: number; questionCount: number;
+    subjects: string[]; awaitingQuestions: string[];
+  };
   undoToken: string; expiresAtMs: number; honestyNote: string;
   links: { today: string; graph: string; bank: string };
 };
@@ -118,6 +122,16 @@ function setupReceipt(requestId: string, usage: NonNullable<Awaited<ReturnType<t
       ...(usage.outputTokens !== undefined ? { outputTokens: usage.outputTokens } : {}),
     },
   };
+}
+
+async function subjectTitles(tx: ReadTransaction) {
+  const rows = await listLiveFactRows(tx, {
+    types: [assetType], purpose: 'storage', jsonField: ['kind', 'discipline'],
+  });
+  return rows.flatMap(({ data }) => {
+    const title = (data as { title?: unknown }).title;
+    return typeof title === 'string' ? [title] : [];
+  });
 }
 
 export function openOnboarding(
@@ -247,14 +261,40 @@ export function openOnboarding(
         throw new RequestError(502, interviewRetryMessage, 'model_failed');
       }
     },
+    addSubjects: async (raw: Record<string, unknown>) => {
+      const requestId = clientRequest(raw.requestId);
+      const subjects = parseRequest(() => onboardingSubjects(raw.subjects), '请核对学科名称和数量。');
+      if (!subjects.length || raw.confirmed !== true || typeof raw.deletionWatermark !== 'string')
+        throw new RequestError(400, '请确认要补充的学科。');
+      const deletionWatermark = raw.deletionWatermark;
+      return host.lockedTx(async tx => {
+        const existing = new Set((await subjectTitles(tx)).map(title => title.normalize('NFKC').trim().toLowerCase()));
+        const send = host.boundHandler(moduleList, hooks, tx);
+        for (const d of manualDisciplines(subjects)) {
+          const key = d.title.normalize('NFKC').trim().toLowerCase();
+          if (existing.has(key)) continue;
+          const receipt = await send({
+            purpose, type: 'content.saveDisciplineContext', deletionWatermark,
+            id: commandId(stableId('add-subject', requestId, key)),
+            input: disciplineInput(factId(stableId('extra-subject', requestId, key)), d),
+          });
+          if (receipt.state !== 'done') throw new RequestError(409, '学科尚未保存，请重新核对。');
+          existing.add(key);
+        }
+        return { subjects: await subjectTitles(tx) };
+      });
+    },
     status: async () => {
+      const tz = zone();
+      const currentDate = day(now(), tz);
       const [counts, provider] = await Promise.all([
         host.snapshot(async tx => {
-          const [byKind, goalHeads, examIds, memoryIds] = await Promise.all([
+          const [byKind, goalHeads, exams, memoryIds, subjects] = await Promise.all([
             countCatalogSubkinds(tx, assetType, ['discipline', 'concept', 'question'], 'storage'),
             listObjectCatalogHeads(tx, { types: [goal.type], purpose: 'storage', order: 'changed_desc' }),
-            listFactIds(tx, { types: [rule.type], purpose: 'storage', jsonField: ['kind', 'exam'] }),
+            listLiveFactRows(tx, { types: [rule.type], purpose: 'storage', jsonField: ['kind', 'exam'] }),
             listFactIds(tx, { types: [learnerPreferenceType, 'companion.claim'], purpose, limit: 500 }),
+            subjectTitles(tx),
           ]);
           const latestGoal = goalHeads[0]
             ? (await listLiveFactRows(tx, { ids: [goalHeads[0].id], purpose: 'storage' }))[0]
@@ -267,12 +307,15 @@ export function openOnboarding(
             concepts: byKind.concept ?? 0,
             questions: byKind.question ?? 0,
             goalText: typeof goalText === 'string' ? goalText : '',
-            upcomingExamCount: examIds.length,
+            subjects,
+            upcomingExamCount: exams.filter(({ data }) => {
+              const exam = rule.schema.parse(data);
+              return exam.kind === 'exam' && examClock([exam], currentDate).upcoming !== undefined;
+            }).length,
           };
         }),
         loadProvider().catch(() => undefined),
       ]);
-      const tz = zone();
       const completed = counts.disciplines > 0 || counts.concepts > 0;
       return {
         needsOnboarding: !completed,
@@ -283,7 +326,8 @@ export function openOnboarding(
         hasQuestions: counts.questions > 0,
         hasMemory: counts.memories > 0,
         hasModel: hasConfiguredModel(provider),
-        currentDate: day(now(), tz),
+        currentDate,
+        subjects: counts.subjects,
         timeZone: tz,
         goalText: counts.goalText,
         disciplineCount: counts.disciplines,
@@ -329,7 +373,8 @@ export function openOnboarding(
             const saved = await completedSetup(tx, undoToken);
             if (saved) return saved;
             ctx.signal.throwIfAborted();
-            const { commands, prior, goalId, conceptCount } = await prepareWorkspace(host, tx, modules, requestId, plan, {
+            const workspace = automatic && input.profileText.length <= 4000 ? { ...plan, goalText: input.profileText } : plan;
+            const { commands, prior, goalId, conceptCount } = await prepareWorkspace(host, tx, modules, requestId, workspace, {
               automatic, currentDate: input.currentDate, explicitCampaign: input.quickPrefs?.campaign,
             });
             const send = host.boundHandler(moduleList, hooks, tx);
@@ -350,7 +395,12 @@ export function openOnboarding(
             }
             const expiresAtMs = now().getTime() + 10_000;
             const setup: OnboardingResult = {
-              applied: { goalId, disciplineCount: plan.disciplines.length, conceptCount, questionCount: plan.starterQuestions.length },
+              applied: {
+                goalId, disciplineCount: plan.disciplines.length, conceptCount, questionCount: plan.starterQuestions.length,
+                subjects: plan.disciplines.map(d => d.title),
+                awaitingQuestions: plan.disciplines.filter(d => !plan.starterQuestions.some(q => q.subject === d.key))
+                  .map(d => d.title),
+              },
               undoToken, expiresAtMs, honestyNote: plan.honestyNote,
               links: { today: '/today', graph: '/materials?tab=graph', bank: '/materials?tab=bank' },
             };
@@ -397,6 +447,7 @@ export function openOnboarding(
 
 export function onboardingInterviewRoutePack(onboarding: ReturnType<typeof openOnboarding>): RoutePack {
   return kit => {
+    kit.post('/api/onboarding/subjects', input => onboarding.addSubjects(input));
     kit.raw('POST', '/api/onboarding/interview', async (req, res) => {
       const input = await readJsonBody(req);
       const wantsSse = (req.headers.accept ?? '').toLowerCase().includes('text/event-stream');

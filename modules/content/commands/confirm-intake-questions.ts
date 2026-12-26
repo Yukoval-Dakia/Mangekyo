@@ -1,5 +1,5 @@
 import {
-  defineCommand, type FactId, type FactSnapshot, type FactWrite, type Revision,
+  defineCommand, isFactMemoryHeld, type FactId, type FactSnapshot, type FactWrite, type Revision,
 } from '@mangekyo/kernel';
 import {
   buildSubQuestionAsset, checkTextbookBasis, mergeTextbookBasis, parseAsset, questionAsset, questionPrompt,
@@ -9,12 +9,14 @@ import { rebindIntakeSources } from '../facts/question/intake-sources.ts';
 import materialFact from '../facts/material.ts';
 import { intakeAnswerReference, intakeAnswerReferenceId, intakeAnswerReferenceType } from '../views/intake-answer-reference.ts';
 import {
-  assetType, confirmIntakeQuestionsCommand, intakeConceptScope, IntakeQuestionConfirmConflict,
+  assetType, confirmIntakeQuestionsCommand, intakeConceptId, intakeConceptScope, IntakeQuestionConfirmConflict,
   intakeQuestionConceptEdgeId, intakeQuestionFullPrompt, intakeQuestionId, materialType, parseConfirmIntakeQuestions,
   intakeDraftReviews, intakePartEdgeId, intakeSharedId, readIntakeDocument, resolveIntakeConceptEntity,
 } from '../views/intake-question-bank.ts';
 import { knowledgeEdgeType, parseKnowledgeEdge, sourceUse, type KnowledgeSourceUse } from '../views/knowledge-edge.ts';
-import { knowledgeName, knowledgeNameId, knowledgeNameType, normalizeKnowledgeName } from '../views/knowledge-entity.ts';
+import {
+  knowledgeName, knowledgeNameId, knowledgeNameType, normalizeKnowledgeName, parseKnowledgeName,
+} from '../views/knowledge-entity.ts';
 import { compact, contentInvalid, findFact, hasPurpose, jsonDeepEqual, revision, sourceUseOf } from '../views/parse.ts';
 import { intakeDiagramAnchors, intakeDiagramSourceType } from '../views/question-public-capture.ts';
 import {
@@ -91,6 +93,23 @@ export default defineCommand({
       if (opened) {
         if (opened.entity.kind !== 'concept') throw new IntakeQuestionConfirmConflict('概念标识已被其他记录占用。');
         requirePurpose(opened.snapshot.purpose, '已有概念节点');
+        if (teaching && input.items.some(item => item.confirmedAnswer !== undefined) && !opened.redirects.length) {
+          const index = await find(await knowledgeNameId('concept', name));
+          if (index?.type === knowledgeNameType && !hasPurpose(index.purpose, 'teaching')) {
+            const binding = parseKnowledgeName(index.value);
+            const concept = parseAsset(opened.snapshot.value);
+            if (binding.entityId === id && binding.kind === 'concept' && binding.normalized === normalized &&
+                concept.kind === 'concept' && !concept.merged_into && !concept.blocks.length && !concept.aliases.length &&
+                concept.basis?.length === 1 && concept.basis[0]?.id === material.ref.id &&
+                concept.basis[0].type === materialType && id === await intakeConceptId(name, concept.intakeConfirmationId)) {
+              if (index.ref.rev !== 1 || index.accessEpoch !== '0' || index.purpose.length !== 1 ||
+                  index.purpose[0] !== 'storage' || await isFactMemoryHeld(ctx.read, index.ref.id)) {
+                throw new IntakeQuestionConfirmConflict('请核对概念索引的用途或暂缓状态。');
+              }
+              writes.push({ kind: 'set_purpose', id: index.ref.id, expectedRev: index.ref.rev, purpose });
+            }
+          }
+        }
       } else {
         if (discipline && intake) requirePurpose(intake.purpose, '原件');
         const data = parseAsset({
@@ -168,6 +187,7 @@ export default defineCommand({
       if (!teaching || saved.assessment_contract) throw new IntakeQuestionConfirmConflict('请使用已授权的题目评分标准。');
       if (!citesMaterial(saved)) throw new IntakeQuestionConfirmConflict('参考答案与已保存的题面或原件不符。');
       const referenceId = await intakeAnswerReferenceId(id);
+      if (await isFactMemoryHeld(ctx.read, referenceId)) throw new IntakeQuestionConfirmConflict('参考答案已暂缓。');
       const existing = await find(referenceId);
       const data = intakeAnswerReference({ materialId: material.ref.id, questionId: id, questionRev, answer });
       if (!existing && expectedRev === undefined) {

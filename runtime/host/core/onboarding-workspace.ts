@@ -25,11 +25,24 @@ type WorkspaceCommand = { command: HostCommandInput & { input: Json & { id: Fact
 
 function examRule(exam: OnboardingExam, disciplines: OnboardingPlan['disciplines']) {
   const subjects = exam.subjects.filter(Boolean).map(subject =>
-    resolveOnboardingDiscipline(disciplines, subject)?.title ?? subject);
-  const scope = [...new Set((subjects.length ? subjects : disciplines.map(d => d.title)).map(examScopeTitle))];
+    resolveOnboardingDiscipline(disciplines, subject, { allowSingleFallback: false })?.title ?? subject);
+  const scope = [...new Set(subjects.map(examScopeTitle))];
   const base = scope.length ? Math.floor(100 / scope.length) : 0;
   const weights = scope.map((topic, i) => ({ topic, weight: i === scope.length - 1 ? 100 - base * i : base }));
   return { kind: 'exam', date: exam.date, title: exam.title, scope, weights };
+}
+
+export function disciplineInput(id: FactId, d: OnboardingPlan['disciplines'][number]) {
+  const { learningScope, mastery, assessment, boundaries } = d;
+  return {
+    id, purpose: ['storage', 'teaching'], title: d.title,
+    discipline_context: {
+      learningScope, mastery,
+      ...(d.calculatorAllowed === undefined ? {} : { calculatorAllowed: d.calculatorAllowed }),
+      assessment: assessment.length ? assessment : [`用一道${d.title}短练习或一次口头讲解，检验自己掌握了多少。`],
+      boundaries: boundaries.length ? boundaries : [`先围绕${d.title}的当前学习目标，暂时跳过还没学到的内容。`],
+    },
+  };
 }
 
 const newSource = (id: FactId) => ({ id, rev: 1 as Revision, accessEpoch: '0' });
@@ -116,16 +129,8 @@ export async function prepareWorkspace(
   for (const weekday of plan.restWeekdays ?? []) addRule(`rest:${weekday}`, { kind: 'rest_weekday', weekday });
 
   const disciplines = plan.disciplines.map((d, i) => {
-    const { learningScope, mastery, assessment, boundaries } = d;
-    const source = add(modules.content, 'content.saveDisciplineContext', `d:${i}`, {
-      id: mkId('disc', d.key || String(i)), purpose: ['storage', 'teaching'], title: d.title,
-      discipline_context: {
-        learningScope, mastery,
-        ...(d.calculatorAllowed === undefined ? {} : { calculatorAllowed: d.calculatorAllowed }),
-        assessment: assessment.length ? assessment : [`用一道${d.title}短练习或一次口头讲解，检验自己掌握了多少。`],
-        boundaries: boundaries.length ? boundaries : [`先围绕${d.title}的当前学习目标，暂时跳过还没学到的内容。`],
-      },
-    }, 'content.disciplineContext');
+    const source = add(modules.content, 'content.saveDisciplineContext', `d:${i}`,
+      disciplineInput(mkId('disc', d.key || String(i)), d), 'content.disciplineContext');
     return { key: d.key, title: d.title, source };
   });
 
@@ -201,8 +206,9 @@ export async function prepareWorkspace(
   const memo = plan.companionMemo.trim();
   if (modules.learner && memo) {
     add(modules.learner, declarePreferenceCommand, 'pref:memo', {
-      id: mkId('pref', 'memo'), data: { text: memo, tags: ['onboarding'], scope: {} }, teach: true, research: !automatic,
-    }, learnerPreferenceType);
+      id: mkId('pref', 'memo'), data: { text: memo, tags: ['onboarding', `onboarding-day:${currentDate}`], scope: {} },
+      teach: false, research: false,
+    }, learnerPreferenceType, 'storage');
   }
   // 一句话目标只授权教学。旧入口沿用原有研究授权与撤回语义。
   if (!automatic) {

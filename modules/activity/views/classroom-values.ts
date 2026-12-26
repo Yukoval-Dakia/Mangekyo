@@ -14,6 +14,7 @@ export type Classroom = {
   conceptIds?: readonly string[];
   version?: 2; topic: string; minutes: number; sessionId: FactId; status: 'active' | 'finished' | 'archived';
   finishedAt?: string;
+  firstLesson?: true;
   prepRationale?: string;
   currentObject?: StudyCurrentObjectSelection;
   steps: Step[]; plans: { turnId: FactId; derivationId: DerivationId }[]; lastTurnId: FactId;
@@ -61,7 +62,7 @@ export function withHandout(state: Classroom, doc: HandoutDocument): Classroom {
       ?? blocks[position]?.id ?? blocks.find(b => b.status === 'presented' || b.status === 'answered')?.id
     : undefined;
   const steps = blocks.map((b, i): Step => {
-    const status = b.status === 'unpresented' ? 'pending' : b.status === 'skipped' ? 'skipped'
+    const status = b.status === 'unpresented' || b.readingState === 'visible' ? 'pending' : b.status === 'skipped' ? 'skipped'
       : b.id === active ? 'active' : 'presented';
     const turnId = prior.get(b.id)?.turnId ?? (legacy ? state.steps[i]?.turnId : undefined) ?? state.lastTurnId;
     return { id: b.id, title: b.title, status,
@@ -93,6 +94,7 @@ export function classroomFact(input: unknown): Classroom {
   const { topic, minutes, currentObject } = classroomStart(raw);
   const state: Classroom = {
     ...classroomConceptIds(raw),
+    ...(raw.firstLesson === true && { firstLesson: true as const }),
     ...(raw.version === 2 ? { version: 2 as const } : {}), topic, minutes, status, steps, plans,
     ...(raw.prepRationale === undefined ? {} : { prepRationale: boundedText(raw.prepRationale, 320) }),
     ...(currentObject === undefined ? {} : { currentObject }),
