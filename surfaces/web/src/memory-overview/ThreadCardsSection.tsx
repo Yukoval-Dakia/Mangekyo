@@ -36,6 +36,10 @@ const REBUTTAL_ITEMS: readonly { kind: RebuttalKind; label: string; variant: 'to
   { kind: 'careless_slip', label: '只是粗心手滑', variant: 'text' },
 ];
 
+export function hasThreadEvidence(thread: NetworkThread) {
+  return thread.status !== 'unknown' || thread.attempts.length > 0 || Boolean(thread.recoveryRhythm);
+}
+
 export function memoryReturnHref(href: string) {
   const origin = typeof location !== 'undefined' ? location.origin : 'http://localhost';
   const url = new URL(href, origin);
@@ -362,7 +366,7 @@ export function ThreadCardsSection({
   const decayById = new Map((examDecay?.nodes ?? []).map(n => [n.id, n]));
   const fireByPrereq = new Set((fireEdges ?? []).map(edge => edge.prereqConceptId));
   const weakById = new Map((weaknessSummary?.priorityConcepts ?? []).map(c => [c.conceptId, c]));
-  const observedThreads = threads.filter(t => t.status !== 'unknown' || t.recoveryRhythm || t.held);
+  const observedThreads = threads.filter(t => hasThreadEvidence(t) || t.held);
   const knownIds = new Set(observedThreads.map(t => t.conceptId));
   const additionalThreads: NetworkThread[] = (conceptProfiles ?? [])
     .filter(p => !knownIds.has(p.conceptId) && (p.beliefState === 'prior_belief' || p.fireBadge || fireByPrereq.has(p.conceptId)))

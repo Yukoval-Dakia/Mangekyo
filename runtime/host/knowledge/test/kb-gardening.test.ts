@@ -12,6 +12,8 @@ test('MAN-462/605 只对可执行的直接边发一次动作，引用投影不�
   for (const item of [{ sticky: true }, { blockEndpoints: ['toId'] as const }, { fromId: c }])
     expect(buildKbGardeningPlan({ ...snapshot, edges: [{ ...edge, ...item }] }).green).toEqual([]);
   expect(revoke(a)).toMatchObject([{ targetId: e, preview: { goneTargetId: a } }]);
+  const textbookPages = [{ id: key('page'), title: '讲义', referencedIds: [a], conceptIds: [a] }];
+  expect(buildKbGardeningPlan({ ...snapshot, textbookPages, revokedIds: new Set([a]) }).yellow).toHaveLength(2);
   expect(buildKbGardeningPlan(snapshot).green).toMatchObject([{ targetId: e, preview: { toTargetId: c } }]);
 });
 

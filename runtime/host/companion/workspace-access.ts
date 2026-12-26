@@ -11,7 +11,7 @@ import { materialType } from '@mangekyo/module-activity/views/library-values';
 import { sourceRefV1 } from '@mangekyo/module-activity/views/source-values';
 import { studyRecordType } from '@mangekyo/module-activity/views/turn-values';
 import { readFrozenWorkbookRecord } from '@mangekyo/module-activity/views/workbook-bank';
-import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
+import { workbookAttempt, workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
 import { workbookPresentationType } from '@mangekyo/module-activity/views/workbook-presentation-values';
 import passageAnnotation from '@mangekyo/module-activity/facts/passage-annotation';
@@ -265,19 +265,22 @@ export function openWorkspaceAccess(
       throw error;
     }
   };
+  const displayPurpose = (row: WorkspaceAccessRow) =>
+    row.type === workbookAttemptType || row.type === workbookPaperType ? 'storage' : purposesOf(row.purpose)[0];
+
   async function readDisplay(
     tx: ReadTransaction, row: WorkspaceAccessRow, check: ExternalSourceCheck, readers = snapshotFactReaders(tx),
   ) {
-    const purposes = purposesOf(row.purpose);
-    if (!purposes[0]) return null;
+    const purpose = displayPurpose(row);
+    if (!purpose) return null;
     try {
-      const read = readers(purposes[0], () => true);
+      const read = readers(purpose, () => true);
       const snapshot = await read.fact(factId(row.id), { mode: 'following' });
       const inputs: FactSnapshot[] = [];
       await readFrozenWorkbookRecord(read, snapshot, fact => inputs.push(fact));
       for (const input of inputs) await resolveLearnerSources(tx, input.ref.id, check, undefined, readers);
       if (!await visibleWorkspaceSource(tx, snapshot, check, readers)) return null;
-      return { display: displayOf(row.type, snapshot.value), purposes, fact: snapshot };
+      return { display: displayOf(row.type, snapshot.value), purposes: purposesOf(row.purpose), fact: snapshot };
     } catch (error) {
       if (isWorkbookUnavailable(error) || isExternalSourceUnconfirmed(error)) return null;
       throw error;
@@ -373,7 +376,7 @@ export function openWorkspaceAccess(
           const visible: { row: WorkspaceAccessRow; read: NonNullable<Awaited<ReturnType<typeof readDisplay>>> }[] = [];
           const page = rows.slice(0, limit);
           const readers = snapshotFactReaders(tx);
-          for (const [purpose, group] of Map.groupBy(page, row => purposesOf(row.purpose)[0])) {
+          for (const [purpose, group] of Map.groupBy(page, displayPurpose)) {
             if (purpose) await readers(purpose, () => true).preloadFollowing(group.map(row => factId(row.id)));
           }
           for (const row of page) {
@@ -433,7 +436,8 @@ export function openWorkspaceAccess(
         if (!isVisibleRow(row)) throw requestError(404, '找不到这条学习记录。');
         const read = await readDisplay(tx, row, check);
         if (!read) throw requestError(403, '这条学习记录当前不可读取。');
-        const page = workspaceRecordPage(row, read, offset, limit);
+        const { reviewPaperId, ...page } = workspaceRecordPage(row, read, offset, limit);
+        const review = reviewPaperId && await resolveLearnerSources(tx, reviewPaperId, check) ? { reviewPaperId } : {};
         const related: { id: string; title: string }[] = [];
         const links = (read.display.links ?? []).map(id => factId(id));
         const rows = await readWorkspaceAccessRows(tx, links);
@@ -442,7 +446,7 @@ export function openWorkspaceAccess(
           const target = isVisibleRow(linked) ? await readDisplay(tx, linked, check) : null;
           if (target) related.push({ id: linkedId, title: target.display.title });
         }
-        const record = { ...page, related };
+        const record = { ...page, ...review, related };
         if (offset || page.kind !== 'concept' || !(await resolveLearnerSources(tx, read.fact.ref.id, check))) return record;
         if (read.fact.type !== assetType) return record;
         // Only replay the asset's own interaction when it can run without a host or submission handler.

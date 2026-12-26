@@ -121,6 +121,9 @@ it('MAN-484 按完整目标遮住每处答案，保留其余原文和实际词�
   const progress = new Map([[card.key, { pending, hintUsed: false, requeued: true }]]);
   const session = { progress, index: 0, day: '2026-01-01', done: false, recentAttempts: [] };
   for (const [head, example, masked] of [
+    ['ion', 'An ion meets another ｉｏｎ.', 'An _ meets another _.'],
+    ['file', '𝟙…ﬁle，ｆｉｌｅ！profile', '𝟙…_，_！profile'],
+    ['café', 'Un cafe\u0301，un café.', 'Un _，un _.'],
     ['ion', 'Diffusion of an ION.', 'Diffusion of an _.'], ['energy', 'Energy, often energy from ATP.', '_, often _ from ATP.'],
     ['take up', 'We take  up, not retake up.', 'We _, not retake up.'], ['能量', '吸收能量，释放能量。', '吸收_，释放_。'],
   ] as const) {

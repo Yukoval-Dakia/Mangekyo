@@ -80,11 +80,22 @@ studioPgTest('MAN-516 交卷、批改和重答分开，少了试卷权限只读�
   };
   expect((await open(retry)).data).toMatchObject(corrected);
   expect((await open(first)).data).toMatchObject(original);
+  // MAN-654 旧档案中，非目标作答的冻结题版可能仍引用仅能保存的题源。
+  const source = id('other-source'), old = id('other-attempt'), other = id('other-paper');
+  const intakeBasis = [{ id: source, type: 'content.asset', rev: 1, epoch: '0' }];
+  const oldPaper = { ...base.paper, questions: [{ ...base.question, conceptIds: [], intakeBasis }] };
+  const answer = (await readFact(db, first)).value as Record<string, unknown>;
+  await seedStudioFacts(db, [
+    [source, 'content.asset', simpleQuestionAsset('旧题源'), ['storage']],
+    [other, 'activity.workbookPaper', oldPaper, ['storage', 'teaching']],
+    [old, 'activity.workbookAttempt', { ...answer, paper: oldPaper, paperId: other, requestId: old }, ['storage', 'teaching']],
+  ]);
   const seen: WorkspaceWitness[] = [];
   const diagnosis = wsTools(db, id('paired-review'), { track: w => seen.push(w) });
   const pair = JSON.parse(await diagnosis.execute('open_learning', { refs: [first, retry], lens: 'diagnose' }, 1));
   expect(pair).toMatchObject({ ok: true, items: [original, corrected] });
   expect(seen.length).toBeLessThanOrEqual(40);
+  expect(seen.filter(w => [old, other, source].some(key => w.id === key))).toEqual([]);
   expect(seen.map(w => w.id)).toEqual(expect.arrayContaining([conceptId, first, retry, paperId]));
   await host.snapshot(tx => reopenWorkspaceBasis(host, tx, [...seen, ...seen], maySendAll));
   await expect(host.snapshot(tx =>
@@ -141,6 +152,9 @@ studioPgTest('MAN-516 交卷、批改和重答分开，少了试卷权限只读�
   const flow = denied('denied-flow', deniedMat);
   expect(await flow('open_learning', { refs: [flowAtt, conceptId] }, 1))
     .toMatchObject({ ok: false, code: 'basis_stale' });
+  await mutateFactAccess(db, [first, paperId], { purpose: ['teaching'], bumpEpoch: true });
+  await expect(access.record(first, new URLSearchParams())).rejects.toMatchObject({ status: 403 });
+  expect(await access.record(retry, new URLSearchParams())).not.toHaveProperty('reviewPaperId');
 });
 
 studioPgTest('MAN-567 旧版作答读取回执失效，不重放题干摘录', async db => {

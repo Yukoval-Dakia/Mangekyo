@@ -135,7 +135,8 @@ export async function readCompanionInventory(
       id: row.id, rev: row.currentRev, title, subject, kind: note ? 'note' : 'material', mistakes: 0, excerpt: '已授权原件',
     }, sources);
   }
-  const { items: causes } = await readMisconceptions(tx, maySend);
+  // Only a verified wrong answer can use a misconception as part of its inventory entry.
+  const loadCauses = memoAsync(async () => (await readMisconceptions(tx, maySend)).items);
   const olderSubjects = new Set<string>();
   for (const row of candidates) {
     if (row.type !== workbookAttemptType || held.has(row.id)) continue;
@@ -173,7 +174,8 @@ export async function readCompanionInventory(
         group.sources.push(...linked.sources);
         group.concepts.set(linked.id, linked.title);
       }
-      const cause = causes.find(c => c.value.sourceRefs.some(r => r.id === fact.ref.id && r.itemId === f.questionId));
+      const cause = (await loadCauses()).find(c =>
+        c.value.sourceRefs.some(r => r.id === fact.ref.id && r.itemId === f.questionId));
       if (cause) for (const s of misconceptionWitnesses(cause)) group.sources.push([s, 'following']);
       const stage = f.errorStage ? '·' + ERROR_STAGE_META[f.errorStage].shortLabel : '';
       const reminder = cause && cause.value.patternKey !== 'unclassified' ? '，' + cause.value.rule : '';

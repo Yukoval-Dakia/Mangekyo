@@ -436,10 +436,6 @@ export function TodaySurface({
   // T−2 起只由既备只读组合负责呈递。锁定规则仍可在安排里查看和撤销。
   const examReadOnly = !!plan.examTaper && (plan.examTaper.stage !== 'steady' ||
     Date.parse(plan.examTaper.date) - Date.parse(plan.day) <= 2 * 86_400_000);
-  const quietExam = !offline && !paused && !plan.resting && !inPostExam && plan.examTaper?.stage === 'quiet'
-    ? plan.examTaper : null;
-  const stableTopics = quietExam?.stableTopics.filter(t =>
-    t.trim() && !quietExam.pocketTopics.includes(t.trim())) ?? [];
   const scheduledEntries: ScheduledEntry[] = plan.resting || examReadOnly ? [] : [
     ...plan.protectedItems.map(candidate => ({ candidate, why: [], actions: [] as RuleAction[], isProtected: true })),
     ...plan.items.map(item => ({ ...item, isProtected: false })),
@@ -519,7 +515,7 @@ export function TodaySurface({
   const alternateChoices = examReadOnly ? [] : plan.alternatives.filter(c => c.open && !tasksById.has(c.id));
   const unknownItems = plan.overview?.unknown?.filter(Boolean) ?? [];
   const signOff = !dismissed.signOff && plan.signOffCard?.visible ? plan.signOffCard : null;
-  const signoffVisible = Boolean(signOff && activeDay);
+  const signoffVisible = Boolean(signOff && activeDay && !examReadOnly);
 
   const swapRecommendation = offline || roamActive ? undefined : onSwap;
   const taskSharedProps = {
@@ -643,12 +639,6 @@ export function TodaySurface({
 
       <div className="tv2-body m3-calm-crossfade" data-roam={roamActive ? 'true' : 'false'}>
         {!quietExtras && !offline && <OvernightDigestNote onNavigate={onNavigate} />}
-        {quietExam && (stableTopics.length > 0 || quietExam.pocketTopics.length > 0) && (
-          <QuietStatusCard ariaLabel="考前稳盘" title="考前安心看一眼" body={<>
-            {stableTopics.length > 0 && <p>已经稳住：{stableTopics.join('、')}</p>}
-            {quietExam.pocketTopics.length > 0 && <p>留神这几处：{quietExam.pocketTopics.join('、')}</p>}
-          </>} />
-        )}
         {!examReadOnly && !plan.resting && !inPostExam && <ExamTaperSection
           plan={plan} evening={evening} offline={offline}
           mode={mode} {...(duration ? { duration } : {})} {...(onNavigate ? { onNavigate } : {})}

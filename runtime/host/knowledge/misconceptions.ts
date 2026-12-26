@@ -45,6 +45,7 @@ import { assertionSupport } from './assertion-evidence.ts';
 import { readCurrentLearningObject } from './current-learning-object.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { misconceptionRoots, readGradeSlots, readMisconceptionCheckpoint } from '../core/misconception-checkpoint.ts';
+import type { ContextRead } from './learner-context.ts';
 
 type SourceRef = ReturnType<typeof witness>;
 type Open = (id: string, pinned?: SourceRef) => Promise<FactSnapshot | undefined>;
@@ -383,13 +384,13 @@ async function competition(
 
 async function misconceptionReaders(
   tx: ReadTransaction, recipient: Recipient, use: Use, preloadedHeld?: ReadonlySet<string>,
+  readers = snapshotFactReaders(tx),
 ) {
   const held = preloadedHeld ?? await listMemoryHolds(tx);
   const persistent = (fact: FactSnapshot) => !held.has(str(rec(fact.value).sessionId)) &&
     !rec(fact.value).turnOnly && !fact.purpose.some(p => p === 'turn-only' || p.startsWith('turn-only:'));
   const rootAllowed = (fact: FactSnapshot) => persistent(fact) && recipient(fact);
   const maySend = (fact: FactSnapshot) => !held.has(fact.ref.id) && rootAllowed(fact);
-  const readers = snapshotFactReaders(tx);
   const rootReader = readers(use, rootAllowed);
   const indexReader = readers('storage', fact => !held.has(fact.ref.id) && persistent(fact));
   const reader = readers(use, maySend);
@@ -405,9 +406,9 @@ function misconceptionRows(live: readonly LiveFactRow[]) {
 
 function misconceptionEvidence(
   tx: ReadTransaction, recipient: Recipient, use: Use, preloadedHeld?: ReadonlySet<string>,
-  rootConcepts?: readonly string[],
+  rootConcepts?: readonly string[], readers?: ContextRead['readers'],
 ) {
-  const shared = memoAsync(() => misconceptionReaders(tx, recipient, use, preloadedHeld));
+  const shared = memoAsync(() => misconceptionReaders(tx, recipient, use, preloadedHeld, readers));
   const ledger = memoAsync(async () => {
     if (rootConcepts?.length) {
       // Keep cross-concept supersessions, even when their purpose is storage only.
@@ -437,16 +438,19 @@ export async function readMisconceptions(
     purpose?: Use; before?: bigint; includeResolved?: boolean; check?: (fact: FactSnapshot) => Promise<boolean>;
     preloadFollowing?: (ids: readonly FactId[]) => Promise<void>;
     held?: ReadonlySet<string>;
+    context?: ContextRead;
     scopeRootsToConcepts?: boolean;
     onCurrent?: (fact: FactSnapshot) => void;
   } = {},
 ) {
   const use = options.purpose ?? purpose;
+  if (options.context && options.context.tx !== tx) throw new Error('错因依据不属于本次读取。');
   if (typeof recipient !== 'function' && (recipient.tx !== tx || use !== purpose)) throw new Error('错因依据不属于本次读取。');
   const checkpoint = concepts?.length && options.before === undefined
     ? await readMisconceptionCheckpoint(tx, concepts) : undefined;
   const evidence = typeof recipient === 'function'
-    ? misconceptionEvidence(tx, recipient, use, options.held, options.scopeRootsToConcepts ? concepts : undefined)
+    ? misconceptionEvidence(tx, recipient, use, options.held ?? options.context?.held,
+        options.scopeRootsToConcepts ? concepts : undefined, options.context?.readers)
     : recipient.evidence;
   const { held, maySend, reader, rootReader, indexReader, readMistakes, live, replaced, grants } =
     await evidence(checkpoint);

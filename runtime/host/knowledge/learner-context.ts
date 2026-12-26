@@ -19,7 +19,7 @@ import {
   STATIC_BLOCKS, WATERMARK_CONSOLIDATED_TYPES, WATERMARK_RAW_TYPES, claimBlock, type ContextCandidateItem,
 } from '@mangekyo/module-companion/views/learner-context-assembler';
 import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
-import { retrieveStudioContext } from './studio-retrieval.ts';
+import { recallBasisCheck, retrieveStudioContext } from './studio-retrieval.ts';
 import { firstForPurpose, playbookTriggers, recallCandidates, relevantPlaybook, teachingFocus, teachingRecipient } from './context-focus.ts';
 import { collectCognitionB6Signals, conceptLookup, firstTurnConcepts, isTeachingConcept, verifiedAnchors } from './context-cognition.ts';
 import { shouldActivateConceptualSurgery, type TeachingCraftSignals } from '@mangekyo/teaching/teaching-skills';
@@ -469,7 +469,8 @@ export function createLearnerContextAssembler(
       return assembleRecall(await snapshot(), request);
     },
     async assemble(input: AssembleLearnerContextInput) {
-      const { held, readers: factReaders } = await snapshot();
+      const read = await snapshot();
+      const { held, readers: factReaders } = read;
       const heldFactIds = options.suppressedConceptIds ? new Set([...held, ...options.suppressedConceptIds]) : held;
       const parsedNow = Date.parse(input.now);
       const nowMs = Number.isFinite(parsedNow) ? parsedNow : Date.now();
@@ -498,19 +499,13 @@ export function createLearnerContextAssembler(
       });
       const anchors = [...new Set([...live.keys(), ...companion?.concepts ?? []])]
         .filter(id => !heldFactIds.has(id));
-      const accepts = memoAsync(async (ref: ContextBasis[number]) => {
-        if (heldFactIds.has(ref.id)) return false;
-        const reader = factReaders(teachingPurpose, () => true);
-        const snapshot = await readAvailable(() => reader.reopen({ ...workspaceInput(ref), type: ref.type }));
-        if (!snapshot || !permitsRecallFact(snapshot) || (companion?.maySend && !companion.maySend(snapshot))) return false;
-        return input.recipientCheck(snapshot);
-      });
       const recall = companion?.scene && companion.workspace && !recallPaused && companion.maySend &&
         input.privacyProfile === 'standard' && effectivePurposeMask.includes('teaching') && !input.blindRehearsal
         ? await retrieveStudioContext(tx, {
             scene: companion.scene, query: question, anchors, maxBytes: 4096, requireRelevance: true,
-            acceptsBasis: async refs => (await Promise.all(refs.map(accepts))).every(Boolean),
-          }, teachingRecipient(companion.maySend), recallStudy, [], new Date(nowMs), heldFactIds, companion.turnId)
+            acceptsBasis: recallBasisCheck(read, heldFactIds, companion.maySend, input.recipientCheck),
+          }, teachingRecipient(companion.maySend), recallStudy, [], new Date(nowMs),
+          heldFactIds, companion.turnId, undefined, read)
         : undefined;
       const focus = teachingFocus(question, anchors, recall?.packet);
       const concepts = new Set([...focus.direct, ...focus.related]);

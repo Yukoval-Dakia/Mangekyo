@@ -908,6 +908,11 @@ function collectAttemptItems(target: RawFlowFact, relatedIds: ReadonlySet<string
     const data = rec(attempt.data);
     const paperId = str(data.paperId);
     const paper = paperId ? snap.factsById.get(paperId) : undefined;
+    // 成长线的反向索引可能仍含已暂缓的引用。教学读取须保留依据，交由发送前复核。
+    if (snap.hiddenAttemptItems && (!snap.factsById.has(attempt.id) || (paperId && !paper))) {
+      if (paperId) hiddenPapers.add(paperId);
+      continue;
+    }
     const paperData = rec(paper?.data);
     const paperTitle = paper ? factTitle(paper) : '练习卷';
     const occurredAt = str(data.submittedAt) || factUpdatedAt(attempt);

@@ -2,6 +2,8 @@ import { misconceptionWitnesses, readMisconceptions, type LearnerMisconceptions 
 import type { RecallPacket } from '@mangekyo/contracts/recall';
 import { factId, readAvailable, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel/host-api';
 import { isOwnWordsClaim } from '@mangekyo/module-activity/views/takeaway-values';
+import { workspaceInput } from '@mangekyo/module-activity/views/workspace-entry-values';
+import { permitsRecallFact } from './companion-recall.ts';
 import { claimType } from '@mangekyo/module-companion/views/claim';
 import { openClaimScope, parseStoredClaim } from './claim-evidence.ts';
 import { memoAsync } from '@mangekyo/module-activity/views/validation';
@@ -17,10 +19,11 @@ import { extractedUnderstanding, isExtractedUnderstanding, type ActivityCitation
 import { compressKeypointText, dedupeWitnesses, isUlidToken } from '@mangekyo/module-companion/views/recall-budget';
 import { checkStudioExternalFact } from '../core/external-source-host.ts';
 import { purpose, purposeReader, toWitness } from '../core/identity.ts';
-import { openKnowledgeEdge, resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
+import { openKnowledgeEdge, resolveSource, scopedKnowledgeEdges, type WorkspaceSourceRecipient } from './source-read.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { openUnderstandingCitations } from './understanding-read.ts';
 import { openHypothesisObject } from './current-learning-object.ts';
+import type { ContextRead } from './learner-context.ts';
 
 type RetrievalAccessOverride = {
   readonly reader: { fact(id: ReturnType<typeof factId>, mode: { mode: 'following' }): Promise<FactSnapshot> };
@@ -53,17 +56,22 @@ function conceptInfo(fact: FactSnapshot) {
 }
 
 function resolveAccess(tx: ReadTransaction,
-  recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride): RetrievalAccessOverride {
+  recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride, context?: ContextRead): RetrievalAccessOverride {
   if (recipient !== 'learner' && typeof recipient !== 'function') return recipient;
   const fn: WorkspaceSourceRecipient = recipient === 'learner' ? () => true : recipient;
-  const access = recipient === 'learner' ? { recipient: 'learner' as const } : { recipient: 'workspace' as const, maySend: recipient };
+  const access = recipient === 'learner' ? { recipient: 'learner' as const } : {
+    recipient: 'workspace' as const, maySend: recipient, ...(context && { held: context.held }),
+  };
+  // C5 preloads concept heads. Reuse the rows, while keeping recipient and source checks on every open.
+  const shared = recipient !== 'learner' ? context?.readers(purpose, fn) : undefined;
+  const edge = context ? scopedKnowledgeEdges(tx, access, context.readers) : (id: string) => openKnowledgeEdge(tx, id, access);
   return {
-    reader: purposeReader(tx, fn),
+    reader: shared ?? purposeReader(tx, fn),
     checkRecipient: fact => checkStudioExternalFact(tx, fact, purpose, recipient),
-    openEdge: async id => (await openKnowledgeEdge(tx, id, access))?.opened.map(([fact, mode]) => toWitness(fact, mode)),
+    openEdge: async id => (await edge(id))?.opened.map(([fact, mode]) => toWitness(fact, mode)),
     openCitations: refs => openUnderstandingCitations(tx, refs, purpose, fn),
     openObject: data => openHypothesisObject(tx, data, fn),
-    openSource: (id, track) => resolveSource(tx, id, { ...access, track }, 'following'),
+    openSource: (id, track) => resolveSource(tx, id, { ...access, track }, 'following', shared),
   };
 }
 
@@ -114,9 +122,10 @@ function softPoint(fact: FactSnapshot, basis: GatewayWitness[], held: ReadonlySe
 export async function openStudioRetrieval(
   tx: ReadTransaction, anchors: readonly string[], recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride,
   now = new Date(), heldTargets?: ReadonlySet<string>, scene?: 'workspace_search', ownTurn?: string,
-  causes?: LearnerMisconceptions,
+  causes?: LearnerMisconceptions, context?: ContextRead,
 ) {
-  const access = resolveAccess(tx, recipient);
+  if (context && context.tx !== tx) throw new Error('召回依据不属于本次读取。');
+  const access = resolveAccess(tx, recipient, context);
   const held = heldTargets ?? await listMemoryHolds(tx);
   const open = memoAsync(async (id: string) => {
     if (!isUlidToken(id) || held.has(id)) return;
@@ -165,7 +174,7 @@ export async function openStudioRetrieval(
   }
   const allCauses = memoAsync(async () => {
     const canRead = recipient === 'learner' && causes ? causes : typeof recipient === 'function' ? recipient : () => true;
-    return (await readMisconceptions(tx, canRead)).items;
+    return (await readMisconceptions(tx, canRead, undefined, context ? { context } : {})).items;
   });
   async function loadExtraCandidates() {
     const items = await allCauses();
@@ -294,6 +303,26 @@ export async function openStudioRetrieval(
   return { held, now, openNode, openEdge, openCandidate, loadExtraCandidates, allCauses };
 }
 
+export function recallBasisCheck(
+  context: ContextRead, held: ReadonlySet<string>, maySend: (fact: FactSnapshot) => boolean,
+  recipientCheck: (fact: FactSnapshot) => boolean | Promise<boolean>,
+) {
+  const reader = context.readers(purpose, () => true);
+  return async (refs: readonly GatewayWitness[]) => {
+    // 只复用快照中的行。按顺序逐一复核见证和接收方，避免同时排入整段历史。
+    let allowed = true;
+    for (const ref of refs) {
+      if (held.has(ref.id)) {
+        allowed = false;
+        continue;
+      }
+      const fact = await readAvailable(() => reader.reopen({ ...workspaceInput(ref), type: ref.type }));
+      if (!fact || !permitsRecallFact(fact) || !maySend(fact) || !await recipientCheck(fact)) allowed = false;
+    }
+    return allowed;
+  };
+}
+
 export async function retrieveStudioContext(
   tx: ReadTransaction, input: RetrievalInput & {
     requireRelevance?: boolean;
@@ -301,9 +330,9 @@ export async function retrieveStudioContext(
   },
   recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride, driver: Driver,
   hard?: readonly HardStudyPoint[], now = new Date(), heldTargets?: ReadonlySet<string>, ownTurn?: string,
-  causes?: LearnerMisconceptions,
+  causes?: LearnerMisconceptions, context?: ContextRead,
 ) {
-  const retrieval = await openStudioRetrieval(tx, input.anchors, recipient, now, heldTargets, undefined, ownTurn, causes);
+  const retrieval = await openStudioRetrieval(tx, input.anchors, recipient, now, heldTargets, undefined, ownTurn, causes, context);
   // Check before graph expansion and ranking. Dropping a refused source only at rendering
   // would still let its neighbors change the lesson and consume the context budget.
   const { acceptsBasis } = input;

@@ -15,7 +15,7 @@ import {
   memoryOverviewDefaults, memoryOverviewPath, postGardeningUndo, postMasteredMute, postMemoryHold, runActionSpec,
   summarizeCalibrationScorecard,
 } from './memory-overview-data';
-import { memoryReturnHref, ThreadCardsSection } from './ThreadCardsSection';
+import { hasThreadEvidence, memoryReturnHref, ThreadCardsSection } from './ThreadCardsSection';
 import { ThresholdAnthologySection, WitnessExcerpt } from './ThresholdAnthologySection';
 import type {
   CalibrationSummary, GardeningHealth, GardeningRecentItem, MemoryActionSpec, MemoryNetworkView,
@@ -452,7 +452,7 @@ export function MemoryOverviewPanel({
     }
     const origin = typeof location !== 'undefined' ? location.origin : 'http://localhost';
     for (const thread of network?.threads ?? []) {
-      if (thread.status === 'unknown') continue;
+      if (!hasThreadEvidence(thread)) continue;
       const node = { href: `#mn-node-${thread.conceptId}`, label: thread.title };
       map.set(thread.conceptId, node);
       for (const item of thread.misconceptions) map.set(item.id, node);
@@ -531,7 +531,7 @@ export function MemoryOverviewPanel({
               options={[
                 { value: 'all', label: '全部记录' },
                 { value: 'rules', label: `我的规则（${state.data.lanes?.rules.length ?? network.directives.items.length}）` },
-                { value: 'growth', label: `我的成长线（${network.threads.filter(t => t.status !== 'unknown').length}）` },
+                { value: 'growth', label: `我的成长线（${network.threads.filter(hasThreadEvidence).length}）` },
                 { value: 'playbooks', label: `对我有用的讲法（${state.data.lanes?.playbooks.length ?? 0}）` },
               ]}
             />

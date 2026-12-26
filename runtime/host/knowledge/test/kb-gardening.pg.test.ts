@@ -48,7 +48,7 @@ studioPgTest('MAN-450/602/604/605 确认缺失依据保留原页，合并后的�
   const undo = (key: string) => post({ actionId, undo_token }, key, '/undo');
   const result = await undo('undo');
   expect([result.status, (await undo('undo')).body, (await undo('again')).status]).toEqual([200, result.body, 409]);
-  for (let i = 0; i < 2; i++) await withResearchPython(async python => {
+  for (let i = 0; i < 3; i++) await withResearchPython(async python => {
     let signals = 0;
     const run = openSilentGardening(db, { ...deps, python, onMasterySignals: async () => { signals++; } });
     if (!i) {
@@ -61,6 +61,7 @@ studioPgTest('MAN-450/602/604/605 确认缺失依据保留原页，合并后的�
       const output = await maintain.run({ sources: [{ id, rev: 1, epoch: '0' }] });
       expect([output, signals]).toMatchObject([{ ran: false, reason: 'basis_stale' }, 0]);
     }
+    if (i === 2) await mutateFactAccess(db, q, { bumpEpoch: true });
     expect(await run()).toMatchObject({ applied: [], skipped: [], scanned: 0 });
     expect(signals).toBe(1);
   });
